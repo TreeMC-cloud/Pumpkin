@@ -46,8 +46,7 @@ use crate::world::World;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 use pumpkin_data::BlockState;
 
-// TODO vanilla `BaseContainerBlockEntity.canOpen`: the `lock` component, with `container.isLocked` and the
-// `CHEST_LOCKED` sound on a failed open.
+// `BaseContainerBlockEntity.canOpen` lock check is enforced via `can_open_locked_container` in `normal_use_chest_impl`.
 struct ChestScreenFactory {
     inventory: Arc<dyn Inventory>,
     loot_pending: bool,
@@ -394,6 +393,38 @@ fn get_chest_screen_handler_factory(
 }
 
 fn normal_use_chest_impl(args: &NormalUseArgs<'_>) -> BlockActionResult {
+    let state = args.world.get_block_state_id(args.position);
+    let chest_props = ChestLikeProperties::from_state_id(state);
+    let other_pos = connected_half(args.world, args.block, args.position, chest_props);
+    if !is_chest_blocked(args.world, args.position)
+        && !other_pos.is_some_and(|p| is_chest_blocked(args.world, &p))
+    {
+        let default_key = if other_pos.is_some() {
+            "container.chestDouble"
+        } else {
+            "container.chest"
+        };
+        if let Some(first) = args.world.get_block_entity(args.position)
+            && !crate::block::entities::can_open_locked_container(
+                first.as_ref(),
+                args.player,
+                default_key,
+            )
+        {
+            return BlockActionResult::Consume;
+        }
+        if let Some(second_pos) = other_pos
+            && let Some(second) = args.world.get_block_entity(&second_pos)
+            && !crate::block::entities::can_open_locked_container(
+                second.as_ref(),
+                args.player,
+                default_key,
+            )
+        {
+            return BlockActionResult::Consume;
+        }
+    }
+
     // Vanilla awards the stat only when there is a menu, so a blocked chest doesn't count.
     if let Some(factory) = get_chest_screen_handler_factory(GetScreenHandlerFactoryArgs {
         server: args.server,

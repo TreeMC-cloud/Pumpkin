@@ -341,6 +341,69 @@ impl ContainerMetadata {
     }
 }
 
+/// Checks vanilla `BaseContainerBlockEntity.canOpen` (`lock` component) and sends
+/// `container.isLocked` + `Sound::BlockChestLocked` to the player on failure.
+pub fn can_open_locked_container(
+    entity: &dyn BlockEntity,
+    player: &crate::entity::player::Player,
+    default_translation_key: &str,
+) -> bool {
+    let Some(lock) = entity.get_lock() else {
+        return true;
+    };
+    if lock.predicate.child_tags.is_empty()
+        || player.gamemode.load() == pumpkin_util::GameMode::Spectator
+    {
+        return true;
+    }
+
+    let held = player.inventory().held_item();
+    if !held.is_empty() && lock_matches_item(&lock.predicate, &held) {
+        return true;
+    }
+
+    let container_name = entity
+        .get_custom_name()
+        .unwrap_or_else(|| pumpkin_util::text::TextComponent::translate(default_translation_key.to_string(), []));
+    player.send_system_message_raw(
+        &pumpkin_util::text::TextComponent::translate(
+            pumpkin_data::translation::java::CONTAINER_ISLOCKED.to_string(),
+            [container_name],
+        ),
+        true,
+    );
+    let pos = entity.get_position().to_centered_f64();
+    player.play_sound(
+        pumpkin_data::sound::Sound::BlockChestLocked as u16,
+        pumpkin_data::sound::SoundCategory::Blocks,
+        &pos,
+        1.0,
+        1.0,
+        0,
+    );
+    false
+}
+
+fn lock_matches_item(predicate: &NbtCompound, stack: &ItemStack) -> bool {
+    if let Some(items) = predicate.get_string("items") {
+        let key = items.strip_prefix("minecraft:").unwrap_or(items);
+        if stack.item.registry_key != key {
+            return false;
+        }
+    }
+    if let Some(components) = predicate.get_compound("components")
+        && let Some(expected_name) = components.get_string("minecraft:custom_name")
+    {
+        let Some(actual) = stack.get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>() else {
+            return false;
+        };
+        if actual.name.clone().get_text() != expected_name {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn apply_container_items_to_slice(stack: &ItemStack, items: &mut [ItemStack]) -> bool {
     let Some(container) =
         stack.get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>()
