@@ -208,7 +208,11 @@ impl World {
     }
 }
 
-fn is_vibration_occluded(world: &World, origin: Vector3<f64>, destination: Vector3<f64>) -> bool {
+pub(crate) fn is_vibration_occluded(
+    world: &World,
+    origin: Vector3<f64>,
+    destination: Vector3<f64>,
+) -> bool {
     let from = BlockPos::floored_v(origin).to_centered_f64();
     let to = BlockPos::floored_v(destination).to_centered_f64();
     BlockDirection::all().iter().all(|direction| {
