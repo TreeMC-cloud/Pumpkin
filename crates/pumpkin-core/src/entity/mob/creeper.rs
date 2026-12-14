@@ -121,7 +121,46 @@ impl CreeperEntity {
             radius * multiplier,
             crate::world::ExplosionInteraction::Mob,
         );
-        // TODO: spawn area effect cloud with potion effects
+        let effects: Vec<_> = self
+            .mob_entity
+            .living_entity
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .map(|e| {
+                (
+                    e.effect_type,
+                    e.duration,
+                    e.amplifier,
+                    e.ambient,
+                    e.show_particles,
+                    e.show_icon,
+                )
+            })
+            .collect();
+        if !effects.is_empty() {
+            let cloud_entity = Entity::new(
+                world.clone(),
+                pos,
+                &pumpkin_data::entity::EntityType::AREA_EFFECT_CLOUD,
+            );
+            let cloud = crate::entity::area_effect_cloud::AreaEffectCloudEntity::create(
+                cloud_entity,
+                pumpkin_data::item_stack::ItemStack::new(
+                    1,
+                    &pumpkin_data::item::Item::LINGERING_POTION,
+                ),
+                effects,
+                300,
+                2.5,
+                20,
+                10,
+                -0.5,
+                0,
+            );
+            world.spawn_entity(cloud);
+        }
         entity.remove();
     }
 }
