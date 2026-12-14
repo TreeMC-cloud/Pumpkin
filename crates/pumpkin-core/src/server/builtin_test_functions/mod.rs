@@ -381,5 +381,6 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:item_entities_stack_up_to_combined_count", commands_and_entities_extended::test_falling_anvil_lands_and_preserves_block);
         register_test_function("pumpkin:piglin_parity", piglin::test_piglin_parity);
         register_test_function("pumpkin:zoglin_parity", zoglin::test_zoglin_parity);
+        register_test_function("pumpkin:piglin_brute_attacks_wither_skeleton", piglin::test_piglin_brute_attacks_wither_skeleton);
     });
 }
