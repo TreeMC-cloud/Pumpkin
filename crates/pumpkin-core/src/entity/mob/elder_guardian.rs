@@ -9,13 +9,13 @@ use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
 
 use crate::entity::ai::behavior::hunting;
 use crate::entity::effect::add_effect_to_players_around;
-use crate::entity::mob::guardian::GUARDIAN_HUNTS;
+use crate::entity::mob::guardian::{GUARDIAN_HUNTS, GuardianAttackGoal};
 use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
-        look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal, swim::SwimGoal,
-        wander_around::WanderAroundGoal,
+        look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal,
+        random_swimming::RandomSwimmingGoal, swim::SwimGoal,
     },
     mob::{Mob, MobEntity},
 };
@@ -41,7 +41,8 @@ impl ElderGuardianEntity {
             let goal_selector = &mob_arc.mob_entity.goals_selector;
 
             goal_selector.add_goal(0, Box::new(SwimGoal::default()));
-            goal_selector.add_goal(4, Box::new(WanderAroundGoal::new(1.0)));
+            goal_selector.add_goal(4, Box::new(GuardianAttackGoal::new(true)));
+            goal_selector.add_goal(7, Box::new(RandomSwimmingGoal::new(1.0, 80)));
             goal_selector.add_goal(
                 5,
                 LookAtEntityGoal::with_default(mob_weak.clone(), &EntityType::PLAYER, 8.0),

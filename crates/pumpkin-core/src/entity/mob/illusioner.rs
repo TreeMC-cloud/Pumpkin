@@ -332,7 +332,11 @@ impl Goal for UseSpellGoal {
                 .living_entity
                 .has_effect(&StatusEffect::INVISIBILITY),
             Spell::Blindness { last_target_id } => {
+                let not_blinded = target
+                    .get_living_entity()
+                    .is_some_and(|living| !living.has_effect(&StatusEffect::BLINDNESS));
                 target.get_entity().entity_id != last_target_id
+                    && not_blinded
                     && RegionalDifficulty::at(&entity.world.load_full(), entity.pos.load())
                         .effective_difficulty
                         > f32::from(Difficulty::Normal as u8)
