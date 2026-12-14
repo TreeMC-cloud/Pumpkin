@@ -296,7 +296,7 @@ impl Chunk {
                 block_ticks: ChunkTickScheduler::default(),
                 fluid_ticks: ChunkTickScheduler::default(),
                 block_entity_snapshot_revision: AtomicU64::new(0),
-            encode_revision: AtomicU64::new(0),
+                encode_revision: AtomicU64::new(0),
                 pending_block_entities: Mutex::default(),
                 light_engine: Mutex::new(ChunkLight::default()),
                 light_populated: AtomicBool::new(false),

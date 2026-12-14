@@ -105,8 +105,10 @@ impl BlockBehaviour for TripwireBlock {
                 pumpkin_data::game_event::GameEvent::Shear.name(),
                 args.position.to_centered_f64(),
             );
-            args.player
-                .damage_item_in_slot(&pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND, 1);
+            args.player.damage_item_in_slot(
+                &pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND,
+                1,
+            );
         }
     }
 

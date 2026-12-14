@@ -358,9 +358,9 @@ pub fn can_open_container_at(
     player: &crate::entity::player::Player,
     default_translation_key: &str,
 ) -> bool {
-    world
-        .get_block_entity(position)
-        .is_none_or(|entity| can_open_locked_container(entity.as_ref(), player, default_translation_key))
+    world.get_block_entity(position).is_none_or(|entity| {
+        can_open_locked_container(entity.as_ref(), player, default_translation_key)
+    })
 }
 
 pub fn can_open_locked_container(
@@ -382,9 +382,9 @@ pub fn can_open_locked_container(
         return true;
     }
 
-    let container_name = entity
-        .get_custom_name()
-        .unwrap_or_else(|| pumpkin_util::text::TextComponent::translate(default_translation_key.to_string(), []));
+    let container_name = entity.get_custom_name().unwrap_or_else(|| {
+        pumpkin_util::text::TextComponent::translate(default_translation_key.to_string(), [])
+    });
     player.send_system_message_raw(
         &pumpkin_util::text::TextComponent::translate(
             pumpkin_data::translation::java::CONTAINER_ISLOCKED.to_string(),

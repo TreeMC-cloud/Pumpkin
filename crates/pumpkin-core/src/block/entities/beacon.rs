@@ -127,7 +127,10 @@ impl BeaconBlockEntity {
         for y in (self.position.0.y + 1)..=max_y {
             let check_pos = BlockPos::new(self.position.0.x, y, self.position.0.z);
             let (block, state) = world.get_block_and_state(&check_pos);
-            if block != &pumpkin_data::Block::BEDROCK && state.is_solid_block() && state.opacity >= 15 {
+            if block != &pumpkin_data::Block::BEDROCK
+                && state.is_solid_block()
+                && state.opacity >= 15
+            {
                 return false;
             }
         }

@@ -3102,7 +3102,9 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
                             "Invalid BannerPattern holder id {holder_id}"
                         ))
                     })?;
-                if let Some(known) = pumpkin_data::banner_pattern::BannerPattern::all().get(registry_id) {
+                if let Some(known) =
+                    pumpkin_data::banner_pattern::BannerPattern::all().get(registry_id)
+                {
                     known.asset_id().to_string()
                 } else if registry_id <= MAX_DYNAMIC_BANNER_REGISTRY_ID {
                     format!("#registry_id:{registry_id}")

@@ -261,15 +261,32 @@ impl SculkCatalystBlockEntity {
         rng: &mut impl rand::Rng,
     ) -> Option<BlockPos> {
         let mut offsets: [(i32, i32, i32); 26] = [
-            (-1, -1, -1), (0, -1, -1), (1, -1, -1),
-            (-1, 0, -1),  (0, 0, -1),  (1, 0, -1),
-            (-1, 1, -1),  (0, 1, -1),  (1, 1, -1),
-            (-1, -1, 0),  (0, -1, 0),  (1, -1, 0),
-            (-1, 0, 0),                (1, 0, 0),
-            (-1, 1, 0),   (0, 1, 0),   (1, 1, 0),
-            (-1, -1, 1),  (0, -1, 1),  (1, -1, 1),
-            (-1, 0, 1),   (0, 0, 1),   (1, 0, 1),
-            (-1, 1, 1),   (0, 1, 1),   (1, 1, 1),
+            (-1, -1, -1),
+            (0, -1, -1),
+            (1, -1, -1),
+            (-1, 0, -1),
+            (0, 0, -1),
+            (1, 0, -1),
+            (-1, 1, -1),
+            (0, 1, -1),
+            (1, 1, -1),
+            (-1, -1, 0),
+            (0, -1, 0),
+            (1, -1, 0),
+            (-1, 0, 0),
+            (1, 0, 0),
+            (-1, 1, 0),
+            (0, 1, 0),
+            (1, 1, 0),
+            (-1, -1, 1),
+            (0, -1, 1),
+            (1, -1, 1),
+            (-1, 0, 1),
+            (0, 0, 1),
+            (1, 0, 1),
+            (-1, 1, 1),
+            (0, 1, 1),
+            (1, 1, 1),
         ];
         offsets.shuffle(rng);
 
@@ -314,7 +331,11 @@ impl SculkCatalystBlockEntity {
         } else {
             return;
         };
-        world.set_block_state(&above, growth_block.default_state.id, BlockFlags::NOTIFY_ALL);
+        world.set_block_state(
+            &above,
+            growth_block.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
         cursor.charge -= cost;
     }
 
@@ -394,9 +415,7 @@ pub fn notify_nearby_sculk_catalyst(
         }
     }
 
-    if let Some((_, best_be)) = candidates
-        .into_iter()
-        .min_by(|a, b| a.0.total_cmp(&b.0))
+    if let Some((_, best_be)) = candidates.into_iter().min_by(|a, b| a.0.total_cmp(&b.0))
         && let Some(catalyst) = best_be.as_any().downcast_ref::<SculkCatalystBlockEntity>()
     {
         catalyst.on_mob_death(world, death_pos, xp_reward);

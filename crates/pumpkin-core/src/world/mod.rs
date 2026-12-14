@@ -2425,15 +2425,17 @@ impl World {
             order::set_entity_order(None);
             // Position riders outside the parallel workers, including links established
             // externally after the tick was planned.
-            let sync_riders = |entity: &&dyn EntityBase| {
+            fn sync_riders(entity: &dyn EntityBase) {
                 if !entity.is_passenger() && entity.get_entity().has_passengers() {
-                    crate::entity::ride_tick_riders(*entity);
+                    crate::entity::ride_tick_riders(entity);
                 }
-            };
+            }
             if tickable.len() < 256 {
-                tickable.iter().for_each(sync_riders);
+                for &entity in &tickable {
+                    sync_riders(entity);
+                }
             } else {
-                tickable.par_iter().for_each(sync_riders);
+                tickable.par_iter().for_each(|&entity| sync_riders(entity));
             }
         } else {
             let ticking = std::cell::OnceCell::new();
@@ -2502,26 +2504,21 @@ impl World {
         let block_entity_count = block_entities.len();
 
         let t_be = std::time::Instant::now();
-        let tick_be_batch = |batch: &[Arc<dyn BlockEntity>]| {
-            for be in batch {
-                be.tick(self);
-            }
-        };
         if self.moving_blocks.is_empty() {
-            if block_entities.len() < 32 {
-                block_entities.chunks(16).for_each(tick_be_batch);
-            } else {
-                block_entities.par_chunks(16).for_each(tick_be_batch);
-            }
+            run_batches(&block_entities, 32, 16, |batch| {
+                for be in batch {
+                    be.tick(self);
+                }
+            });
         } else {
             let (moving_blocks, other_block_entities): (Vec<_>, Vec<_>) = block_entities
                 .iter()
                 .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
-            if other_block_entities.len() < 32 {
-                other_block_entities.chunks(16).for_each(tick_be_batch);
-            } else {
-                other_block_entities.par_chunks(16).for_each(tick_be_batch);
-            }
+            run_batches(&other_block_entities, 32, 16, |batch| {
+                for be in batch {
+                    be.tick(self);
+                }
+            });
             // Moving blocks push entities, so they tick one at a time like vanilla.
             self.moving_blocks.tick(self, moving_blocks);
         }
@@ -2992,104 +2989,89 @@ impl World {
 
         // 1. Parallel Block Ticks via Rayon (sequential fast-path for small batches)
         let world = self.clone();
-        let run_block_batch = |batch: &[_]| {
-            for scheduled_tick in batch {
-                let pos = scheduled_tick.position;
-                let block = world.get_block(&pos);
-                let scheduled_block = scheduled_tick.value;
-                // Bubble columns schedule their first tick while the block is still water.
-                let pending_bubble_column =
-                    scheduled_block == &Block::BUBBLE_COLUMN && block == &Block::WATER;
-                if block.id != scheduled_block.id && !pending_bubble_column {
-                    continue;
+        run_batches(
+            &tick_data.block_ticks,
+            BATCH_SIZE * 2,
+            BATCH_SIZE,
+            |batch| {
+                for scheduled_tick in batch {
+                    let pos = scheduled_tick.position;
+                    let block = world.get_block(&pos);
+                    let scheduled_block = scheduled_tick.value;
+                    // Bubble columns schedule their first tick while the block is still water.
+                    let pending_bubble_column =
+                        scheduled_block == &Block::BUBBLE_COLUMN && block == &Block::WATER;
+                    if block.id != scheduled_block.id && !pending_bubble_column {
+                        continue;
+                    }
+                    if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
+                        pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
+                            world: &world,
+                            block,
+                            position: &pos,
+                        });
+                    }
                 }
-                if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
-                    pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
-                        world: &world,
-                        block,
-                        position: &pos,
-                    });
-                }
-            }
-        };
-        if tick_data.block_ticks.len() < BATCH_SIZE * 2 {
-            tick_data
-                .block_ticks
-                .chunks(BATCH_SIZE)
-                .for_each(run_block_batch);
-        } else {
-            tick_data
-                .block_ticks
-                .par_chunks(BATCH_SIZE)
-                .for_each(run_block_batch);
-        }
+            },
+        );
 
         // 2. Parallel Fluid Ticks via Rayon (sequential fast-path for small batches)
         let world = self.clone();
-        let run_fluid_batch = |batch: &[_]| {
-            for scheduled_tick in batch {
-                let pos = scheduled_tick.position;
-                let fluid = world.get_fluid(&pos);
-                if let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id) {
-                    pumpkin_fluid.on_scheduled_tick(&world, fluid, &pos);
+        run_batches(
+            &tick_data.fluid_ticks,
+            BATCH_SIZE * 2,
+            BATCH_SIZE,
+            |batch| {
+                for scheduled_tick in batch {
+                    let pos = scheduled_tick.position;
+                    let fluid = world.get_fluid(&pos);
+                    if let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id) {
+                        pumpkin_fluid.on_scheduled_tick(&world, fluid, &pos);
+                    }
                 }
-            }
-        };
-        if tick_data.fluid_ticks.len() < BATCH_SIZE * 2 {
-            tick_data
-                .fluid_ticks
-                .chunks(BATCH_SIZE)
-                .for_each(run_fluid_batch);
-        } else {
-            tick_data
-                .fluid_ticks
-                .par_chunks(BATCH_SIZE)
-                .for_each(run_fluid_batch);
-        }
+            },
+        );
 
         // 3. Parallel Random Ticks via Rayon (sequential fast-path for small batches)
         let world = self.clone();
-        let run_random_batch = |batch: &[_]| {
-            for scheduled_tick in batch {
-                let pos = scheduled_tick.position;
-                let (block, fluid) = match (scheduled_tick.tick_block, scheduled_tick.tick_fluid) {
-                    (true, true) => {
-                        let (b, f) = world.get_block_and_fluid(&pos);
-                        (Some(b), Some(f))
+        run_batches(
+            &tick_data.random_ticks,
+            BATCH_SIZE * 2,
+            BATCH_SIZE,
+            |batch| {
+                for scheduled_tick in batch {
+                    let pos = scheduled_tick.position;
+                    let (block, fluid) =
+                        match (scheduled_tick.tick_block, scheduled_tick.tick_fluid) {
+                            (true, true) => {
+                                let (b, f) = world.get_block_and_fluid(&pos);
+                                (Some(b), Some(f))
+                            }
+                            (true, false) => (Some(world.get_block(&pos)), None),
+                            (false, true) => (None, Some(world.get_fluid(&pos))),
+                            (false, false) => (None, None),
+                        };
+
+                    if let Some(block) = block
+                        && let Some(pumpkin_block) =
+                            world.block_registry.get_pumpkin_block(block.id)
+                    {
+                        pumpkin_block.random_tick(RandomTickArgs {
+                            world: &world,
+                            block,
+                            position: &pos,
+                        });
                     }
-                    (true, false) => (Some(world.get_block(&pos)), None),
-                    (false, true) => (None, Some(world.get_fluid(&pos))),
-                    (false, false) => (None, None),
-                };
 
-                if let Some(block) = block
-                    && let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id)
-                {
-                    pumpkin_block.random_tick(RandomTickArgs {
-                        world: &world,
-                        block,
-                        position: &pos,
-                    });
+                    if let Some(fluid) = fluid
+                        && let Some(pumpkin_fluid) =
+                            world.block_registry.get_pumpkin_fluid(fluid.id)
+                    {
+                        pumpkin_fluid.random_tick(fluid, &world, &pos);
+                    }
                 }
-
-                if let Some(fluid) = fluid
-                    && let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id)
-                {
-                    pumpkin_fluid.random_tick(fluid, &world, &pos);
-                }
-            }
-        };
-        if tick_data.random_ticks.len() < BATCH_SIZE * 2 {
-            tick_data
-                .random_ticks
-                .chunks(BATCH_SIZE)
-                .for_each(run_random_batch);
-        } else {
-            tick_data
-                .random_ticks
-                .par_chunks(BATCH_SIZE)
-                .for_each(run_random_batch);
-        }
+            },
+        );
 
         // 4. Calculate Spawn List (Sequential setup)
         let spawn_state = self.spawn_state.load();
@@ -10090,6 +10072,20 @@ impl NaturalSpawnChunkCache {
             self.player_chunks = player_chunks;
         }
         self.count
+    }
+}
+
+/// Runs `f` sequentially over the whole slice below `min_parallel`, or in parallel Rayon chunks.
+fn run_batches<T: Sync>(
+    slice: &[T],
+    min_parallel: usize,
+    batch_size: usize,
+    f: impl Fn(&[T]) + Sync + Send,
+) {
+    if slice.len() < min_parallel {
+        f(slice);
+    } else {
+        slice.par_chunks(batch_size).for_each(f);
     }
 }
 

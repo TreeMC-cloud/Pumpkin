@@ -73,7 +73,11 @@ impl BlockEntity for VaultBlockEntity {
         };
         if props.vault_state != desired {
             props.vault_state = desired;
-            world.set_block_state(&self.position, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
+            world.set_block_state(
+                &self.position,
+                props.to_state_id(block),
+                BlockFlags::NOTIFY_ALL,
+            );
             let sound = if desired == VaultState::Active {
                 Sound::BlockVaultActivate
             } else {
