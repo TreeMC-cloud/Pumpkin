@@ -1677,9 +1677,19 @@ impl Server {
         self.sync_game_time();
 
         let worlds = self.worlds.load();
-        worlds.par_iter().for_each(|world| {
-            world.tick(self);
-        });
+        let active_worlds = worlds
+            .iter()
+            .filter(|w| !w.players.load().is_empty() || !w.entities.load().is_empty())
+            .count();
+        if active_worlds <= 1 {
+            for world in worlds.iter() {
+                world.tick(self);
+            }
+        } else {
+            worlds.par_iter().for_each(|world| {
+                world.tick(self);
+            });
+        }
 
         // Global tasks
         self.player_data_storage.tick(self);

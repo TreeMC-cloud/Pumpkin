@@ -87,8 +87,7 @@ impl Goal for HoglinRetreatGoal {
         let dx = pos.x - rc.x;
         let dy = pos.y - rc.y;
         let dz = pos.z - rc.z;
-        dx * dx + dy * dy + dz * dz < 64.0
-            && !mob.get_mob_entity().steered().navigator().is_idle()
+        dx * dx + dy * dy + dz * dz < 64.0 && !mob.get_mob_entity().steered().navigator().is_idle()
     }
 
     fn start(&mut self, mob: &dyn Mob) {

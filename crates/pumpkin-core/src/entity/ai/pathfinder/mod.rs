@@ -34,10 +34,9 @@ const TARGET_DISTANCE_MULTIPLIER: f32 = 1.5;
 const NODE_REACH_Y: f64 = 1.0;
 const MAX_TIME_RECOMPUTE: u64 = 20;
 const MAX_VISITED_NODES_MULTIPLIER: f32 = 16.0;
-const MAX_PATHFINDS_PER_TICK: usize = 32;
+const MAX_PATHFINDS_PER_TICK: usize = 16;
 
-static TICK_PATHFIND_COUNT: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+static TICK_PATHFIND_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub fn reset_tick_pathfind_budget() {
     TICK_PATHFIND_COUNT.store(0, Ordering::Relaxed);
@@ -931,9 +930,7 @@ impl PathNavigation {
         }
         if self.has_pending_path {
             let world_age = entity.entity.world.load().get_world_age() as u64;
-            if self.path.is_none()
-                && world_age.saturating_sub(self.time_last_recompute) <= 10
-            {
+            if self.path.is_none() && world_age.saturating_sub(self.time_last_recompute) <= 10 {
                 return;
             }
             if !try_consume_pathfind_budget() {

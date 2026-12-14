@@ -276,7 +276,9 @@ impl StriderEntity {
             let pos = entity.block_pos.load();
             let world = entity.world.load();
             if !entity.is_above_shape(&STRIDER_LIQUID_COLLISION_SHAPE, &pos)
-                || world.get_fluid(&pos.up()).has_tag(&tag::Fluid::MINECRAFT_LAVA)
+                || world
+                    .get_fluid(&pos.up())
+                    .has_tag(&tag::Fluid::MINECRAFT_LAVA)
             {
                 let velo = entity.velocity.load();
                 entity.velocity.store(Vector3::new(

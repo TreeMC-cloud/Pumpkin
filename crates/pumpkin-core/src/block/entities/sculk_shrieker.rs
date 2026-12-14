@@ -538,7 +538,6 @@ mod tests {
             state: f.world.get_block_state(&f.pos),
             position: &f.pos,
             entity: f.player.as_ref(),
-            below_supporting_block: false,
         });
         assert!(
             !f.shrieking(),

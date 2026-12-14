@@ -2,6 +2,7 @@ use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
     OnScheduledTickArgs, PathComputationType,
 };
+use crate::world::World;
 use pumpkin_data::{
     Block, BlockDirection, BlockState, BlockStateId,
     tag::{self, Taggable},
@@ -10,7 +11,6 @@ use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-use crate::world::World;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockAccessor;
 use pumpkin_world::world::BlockFlags;
@@ -19,13 +19,17 @@ use pumpkin_world::world::BlockFlags;
 pub struct DirtPathBlock;
 
 impl DirtPathBlock {
-    /// Vanilla `Block.pushEntitiesUp`: lifts entities standing on a 15/16 block (dirt_path/farmland)
+    /// Vanilla `Block.pushEntitiesUp`: lifts entities standing on a 15/16 block (`dirt_path`/`farmland`)
     /// so they don't clip into the full dirt block on conversion.
     pub(crate) fn push_entities_up(world: &World, pos: &BlockPos) {
         let top_y = f64::from(pos.0.y) + 1.0;
         let box_check = BoundingBox::new(
             Vector3::new(f64::from(pos.0.x), f64::from(pos.0.y), f64::from(pos.0.z)),
-            Vector3::new(f64::from(pos.0.x) + 1.0, top_y + 0.0625, f64::from(pos.0.z) + 1.0),
+            Vector3::new(
+                f64::from(pos.0.x) + 1.0,
+                top_y + 0.0625,
+                f64::from(pos.0.z) + 1.0,
+            ),
         );
         for entity in world.get_entities_at_box(&box_check) {
             let base = entity.get_entity();

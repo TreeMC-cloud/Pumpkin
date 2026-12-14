@@ -106,7 +106,12 @@ impl GameEventListener for WardenVibrationListener {
         }
         if warden
             .vibration_cooldown
-            .compare_exchange(0, VIBRATION_COOLDOWN_TICKS, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(
+                0,
+                VIBRATION_COOLDOWN_TICKS,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
             .is_err()
         {
             return false;
@@ -129,7 +134,13 @@ impl GameEventListener for WardenVibrationListener {
             3.0,
             1.0,
         );
-        world.play_sound_fine(sound, SoundCategory::Hostile, &self_entity.pos.load(), 3.0, 1.0);
+        world.play_sound_fine(
+            sound,
+            SoundCategory::Hostile,
+            &self_entity.pos.load(),
+            3.0,
+            1.0,
+        );
         true
     }
 }
@@ -174,7 +185,9 @@ impl Goal for SonicBoomGoal {
         let w_pos = mob.get_entity().pos.load();
         let horiz_sq = (t_pos.x - w_pos.x).powi(2) + (t_pos.z - w_pos.z).powi(2);
         let vert = (t_pos.y - w_pos.y).abs();
-        target.get_living_entity().is_some_and(LivingEntity::is_alive)
+        target
+            .get_living_entity()
+            .is_some_and(LivingEntity::is_alive)
             && horiz_sq <= 15.0 * 15.0
             && vert <= 20.0
     }
@@ -537,21 +550,21 @@ impl Mob for WardenEntity {
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
-        let _ = self.sonic_boom_cooldown.fetch_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |v| (v > 0).then_some(v - 1),
-        );
-        let _ = self.sniff_cooldown.fetch_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |v| (v > 0).then_some(v - 1),
-        );
-        let _ = self.vibration_cooldown.fetch_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |v| (v > 0).then_some(v - 1),
-        );
+        let _ = self
+            .sonic_boom_cooldown
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                (v > 0).then_some(v - 1)
+            });
+        let _ = self
+            .sniff_cooldown
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                (v > 0).then_some(v - 1)
+            });
+        let _ = self
+            .vibration_cooldown
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                (v > 0).then_some(v - 1)
+            });
         let entity = &self.mob_entity.living_entity.entity;
         if entity.tick_count.load(Ordering::Relaxed) % 20 == 0 {
             let mut guard = self

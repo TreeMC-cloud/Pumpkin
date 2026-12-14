@@ -264,10 +264,7 @@ impl TrackedEntity {
         let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
         let effective_interval = self.effective_update_interval(entity);
         // Head yaw stays live every tick, only position/rotation sync is throttled.
-        if tick.is_multiple_of(effective_interval)
-            || needs_sync
-            || entity.synched_data.is_dirty()
-        {
+        if tick.is_multiple_of(effective_interval) || needs_sync || entity.synched_data.is_dirty() {
             let yaw = pack_degrees(entity.yaw.load());
             let pitch = pack_degrees(entity.pitch.load());
             let rot_changed = yaw != entity.last_sent_yaw.load(Relaxed)
@@ -1943,30 +1940,43 @@ impl EntityTracker {
             })
             .collect();
 
+        const PAR_TRACKER_ENTITIES_THRESHOLD: usize = 256;
         let tracked_entities = self.tracking_snapshot(|_| true);
+        let use_parallel_sync = tracked_entities.len() >= PAR_TRACKER_ENTITIES_THRESHOLD;
+        let use_parallel_pair = use_parallel_sync
+            || (players.len() > 1 && tracked_entities.len().saturating_mul(players.len()) >= 512);
 
         let mut entity_moved = vec![false; tracked_entities.len()];
-        let moved_player_ids: FxHashSet<i32> = tracked_entities
-            .par_iter()
-            .zip(entity_moved.par_iter_mut())
-            .filter_map(|(tracked, moved_slot)| {
-                let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
-                let old_pos = tracked.last_section_pos.load();
-                let section_changed = old_pos != new_pos;
-                let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
-                if !section_changed && !sub_section_moved {
-                    None
-                } else {
-                    *moved_slot = true;
-                    let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
-                    tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
-                    if section_changed {
-                        tracked.last_section_pos.store(new_pos);
-                    }
-                    tracked.entity.get_player().map(|_| tracked.entity_id)
+        let check_moved = |(tracked, moved_slot): (&Arc<TrackedEntity>, &mut bool)| {
+            let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
+            let old_pos = tracked.last_section_pos.load();
+            let section_changed = old_pos != new_pos;
+            let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
+            if !section_changed && !sub_section_moved {
+                None
+            } else {
+                *moved_slot = true;
+                let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
+                tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
+                if section_changed {
+                    tracked.last_section_pos.store(new_pos);
                 }
-            })
-            .collect();
+                tracked.entity.get_player().map(|_| tracked.entity_id)
+            }
+        };
+        let moved_player_ids: FxHashSet<i32> = if use_parallel_pair {
+            tracked_entities
+                .par_iter()
+                .zip(entity_moved.par_iter_mut())
+                .filter_map(check_moved)
+                .collect()
+        } else {
+            tracked_entities
+                .iter()
+                .zip(entity_moved.iter_mut())
+                .filter_map(check_moved)
+                .collect()
+        };
 
         if !moved_player_ids.is_empty() {
             let moved_snapshots: Vec<PlayerViewSnapshot<'_>> = all_snapshots
@@ -1974,23 +1984,36 @@ impl EntityTracker {
                 .copied()
                 .filter(|snap| moved_player_ids.contains(&snap.entity_id))
                 .collect();
-            tracked_entities
-                .par_iter()
-                .zip(entity_moved.par_iter())
-                .for_each(|(tracked, &moved)| {
-                    if !moved {
-                        tracked.update_players_from_snapshots(&moved_snapshots, false);
-                    }
-                });
+            let update_stationary = |(tracked, &moved): (&Arc<TrackedEntity>, &bool)| {
+                if !moved {
+                    tracked.update_players_from_snapshots(&moved_snapshots, false);
+                }
+            };
+            if use_parallel_pair {
+                tracked_entities
+                    .par_iter()
+                    .zip(entity_moved.par_iter())
+                    .for_each(update_stationary);
+            } else {
+                tracked_entities
+                    .iter()
+                    .zip(entity_moved.iter())
+                    .for_each(update_stationary);
+            }
         }
 
-        tracked_entities.par_iter().for_each(|tracked| {
+        let send_tracked = |tracked: &Arc<TrackedEntity>| {
             if tracked.entity.get_player().is_none() {
                 tracked.send_changes(world);
             } else if tracked.entity.get_entity().synched_data.is_dirty() {
                 tracked.entity.get_entity().send_dirty_entity_data();
             }
-        });
+        };
+        if use_parallel_sync {
+            tracked_entities.par_iter().for_each(send_tracked);
+        } else {
+            tracked_entities.iter().for_each(send_tracked);
+        }
     }
 }
 
