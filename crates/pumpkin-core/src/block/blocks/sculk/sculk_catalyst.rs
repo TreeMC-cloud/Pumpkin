@@ -1,4 +1,9 @@
-use crate::block::{BlockBehaviour, BlockMetadata, OnPlaceArgs, OnScheduledTickArgs};
+use std::sync::Arc;
+
+use crate::block::entities::sculk_catalyst::SculkCatalystBlockEntity;
+use crate::block::{
+    BlockBehaviour, BlockMetadata, BrokenArgs, OnPlaceArgs, OnScheduledTickArgs, PlacedArgs,
+};
 use pumpkin_data::{BlockId, BlockStateId, block_properties::SculkCatalystLikeProperties};
 use pumpkin_world::world::BlockFlags;
 
@@ -15,6 +20,17 @@ impl BlockBehaviour for SculkCatalystBlock {
         let mut props = SculkCatalystLikeProperties::default(args.block);
         props.bloom = false;
         props.to_state_id(args.block)
+    }
+
+    fn placed(&self, args: PlacedArgs<'_>) {
+        if args.world.get_block_entity(args.position).is_none() {
+            args.world
+                .add_block_entity(Arc::new(SculkCatalystBlockEntity::new(*args.position)));
+        }
+    }
+
+    fn broken(&self, args: BrokenArgs<'_>) {
+        args.world.remove_block_entity(args.position);
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {

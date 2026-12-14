@@ -3213,7 +3213,13 @@ impl LivingEntity {
                 && dyn_self.should_drop_experience()
             {
                 let amount = dyn_self.get_experience_reward(killer);
-                if amount > 0 {
+                if amount > 0
+                    && !crate::block::entities::sculk_catalyst::notify_nearby_sculk_catalyst(
+                        &world,
+                        self.entity.block_pos.load(),
+                        amount as i32,
+                    )
+                {
                     ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
                 }
             }
