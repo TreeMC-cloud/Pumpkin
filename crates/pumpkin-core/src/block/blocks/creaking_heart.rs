@@ -17,7 +17,7 @@ use crate::block::{BlockBehaviour, BrokenArgs, OnNeighborUpdateArgs, OnPlaceArgs
 pub struct CreakingHeartBlock;
 
 impl CreakingHeartBlock {
-    fn active_state(
+    pub(crate) fn active_state(
         world: &crate::world::World,
         pos: &pumpkin_util::math::position::BlockPos,
     ) -> CreakingHeartState {
@@ -37,7 +37,7 @@ impl CreakingHeartBlock {
             && PaleOakWoodLikeProperties::from_state_id(state_id).axis == axis
     }
 
-    fn check_active_logs(
+    pub(crate) fn check_active_logs(
         world: &dyn pumpkin_world::world::BlockAccessor,
         pos: &pumpkin_util::math::position::BlockPos,
         axis: Axis,
@@ -124,6 +124,12 @@ impl BlockBehaviour for CreakingHeartBlock {
     }
 
     fn broken(&self, args: BrokenArgs<'_>) {
+        if let Some(be) = args.world.get_block_entity(args.position)
+            && let Some(heart) = be.as_any().downcast_ref::<CreakingHeartBlockEntity>()
+        {
+            heart.remove_protector(args.world);
+        }
+        args.world.remove_block_entity(args.position);
         args.world.play_sound(
             Sound::BlockCreakingHeartBreak,
             SoundCategory::Blocks,
