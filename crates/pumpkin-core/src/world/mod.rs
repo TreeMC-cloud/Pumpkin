@@ -625,18 +625,26 @@ impl World {
             s.advanced_config.networking.java.simulation_distance.get()
         }) as i32;
         let players = self.players.load();
-        let mut forced_chunks = self
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        forced_chunks.extend(
-            self.game_test_forced_chunks
+        let mut forced_chunks = {
+            let forced = self
+                .forced_chunks
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .keys()
-                .copied(),
-        );
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if forced.is_empty() {
+                FxHashSet::default()
+            } else {
+                forced.clone()
+            }
+        };
+        {
+            let game_test_forced = self
+                .game_test_forced_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !game_test_forced.is_empty() {
+                forced_chunks.extend(game_test_forced.keys().copied());
+            }
+        }
         let mut tracker = self
             .active_chunk_tracker
             .lock()
@@ -2493,11 +2501,6 @@ impl World {
             });
             // Moving blocks push entities, so they tick one at a time like vanilla.
             self.moving_blocks.tick(self, moving_blocks);
-        }
-        for be in &block_entities {
-            if be.game_event_listener().is_some() {
-                be.tick(self);
-            }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
         self.flush_comparator_updates(&block_entities);

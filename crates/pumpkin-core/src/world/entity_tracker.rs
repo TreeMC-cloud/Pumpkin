@@ -1920,6 +1920,9 @@ impl EntityTracker {
 
     pub fn update_all(&self, world: &World) {
         let players = world.players.load();
+        if players.is_empty() {
+            return;
+        }
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
             .iter()
             .map(|player| {
