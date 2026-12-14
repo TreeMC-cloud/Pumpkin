@@ -2432,10 +2432,12 @@ impl World {
             }
             if tickable.len() < 256 {
                 for &entity in &tickable {
-                    sync_riders(entity);
+                    sync_riders(entity.as_ref());
                 }
             } else {
-                tickable.par_iter().for_each(|&entity| sync_riders(entity));
+                tickable
+                    .par_iter()
+                    .for_each(|&entity| sync_riders(entity.as_ref()));
             }
         } else {
             let ticking = std::cell::OnceCell::new();
