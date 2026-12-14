@@ -10,8 +10,10 @@ use pumpkin_world::generation::section_coords::section_to_block;
 
 use super::{World, entity_islands};
 use crate::block::blocks::redstone::sculk_sensor::SculkSensorBlock;
+use crate::block::blocks::sculk::sculk_shrieker::SculkShriekerBlock;
 use crate::block::entities::calibrated_sculk_sensor::CalibratedSculkSensorBlockEntity;
 use crate::block::entities::sculk_sensor::SculkSensorBlockEntity;
+use crate::block::entities::sculk_shrieker::SculkShriekerBlockEntity;
 use crate::entity::EntityBase;
 
 pub struct GameEventContext<'a> {
@@ -136,6 +138,7 @@ impl World {
         let max_cz = (center.0.z + 16).div_euclid(16);
 
         let mut candidates: Vec<(BlockPos, bool)> = Vec::new();
+        let mut shrieker_candidates: Vec<BlockPos> = Vec::new();
         for cx in min_cx..=max_cx {
             for cz in min_cz..=max_cz {
                 if let Some(chunk_bes) = self.block_entities.get(&Vector2::new(cx, cz)) {
@@ -145,7 +148,36 @@ impl World {
                             candidates.push((pos, false));
                         } else if id == CalibratedSculkSensorBlockEntity::ID {
                             candidates.push((pos, true));
+                        } else if id == SculkShriekerBlockEntity::ID {
+                            shrieker_candidates.push(pos);
                         }
+                    }
+                }
+            }
+        }
+
+        if event != GameEvent::Shriek
+            && !shrieker_candidates.is_empty()
+            && let Some(source) = context.source_entity
+            && source.get_player().is_some()
+        {
+            let source_id = source.get_entity().entity_id;
+            if let Some(player) = self
+                .players
+                .load()
+                .iter()
+                .find(|p| p.get_entity().entity_id == source_id)
+                .cloned()
+            {
+                for shrieker_pos in shrieker_candidates {
+                    let target = shrieker_pos.to_centered_f64();
+                    let dx = target.x - position.x;
+                    let dy = target.y - position.y;
+                    let dz = target.z - position.z;
+                    if dx * dx + dy * dy + dz * dz <= 64.0
+                        && !is_vibration_occluded(self, position, target)
+                    {
+                        SculkShriekerBlock::try_shriek(&arc_world, &shrieker_pos, &player);
                     }
                 }
             }

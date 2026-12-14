@@ -119,6 +119,21 @@ impl BeaconBlockEntity {
         true
     }
 
+    /// Vanilla `BeaconBlockEntity` sky/beam occlusion check: beam is clear if no solid
+    /// opaque non-bedrock block blocks the column above the beacon.
+    #[must_use]
+    pub fn has_clear_beam(&self, world: &World) -> bool {
+        let max_y = world.dimension.min_y + world.dimension.height - 1;
+        for y in (self.position.0.y + 1)..=max_y {
+            let check_pos = BlockPos::new(self.position.0.x, y, self.position.0.z);
+            let (block, state) = world.get_block_and_state(&check_pos);
+            if block != &pumpkin_data::Block::BEDROCK && state.is_solid_block() && state.is_opaque() {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn update_base(&self, world: &Arc<World>) -> i32 {
         let x = self.position.0.x;
         let y = self.position.0.y;
@@ -240,6 +255,24 @@ impl BlockEntity for BeaconBlockEntity {
 
     fn get_position(&self) -> BlockPos {
         self.position
+    }
+
+    fn tick(&self, world: &Arc<World>) {
+        if world.get_world_age() % 80 != 0 {
+            return;
+        }
+        let levels = if self.has_clear_beam(world) {
+            self.update_base(world)
+        } else {
+            0
+        };
+        let prev = self.levels.swap(levels, Ordering::Relaxed);
+        if prev != levels {
+            self.mark_dirty();
+        }
+        if levels > 0 {
+            self.apply_effects(world, levels);
+        }
     }
 
     fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
