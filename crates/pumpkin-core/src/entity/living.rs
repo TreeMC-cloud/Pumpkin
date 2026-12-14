@@ -57,7 +57,9 @@ use pumpkin_inventory::entity_equipment::EntityEquipment;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::{CHurtAnimation, CSwingArm, CTakeItemEntity};
+use pumpkin_protocol::java::client::play::{
+    CEntityStatus, CHurtAnimation, CSwingArm, CTakeItemEntity,
+};
 use pumpkin_protocol::{
     codec::item_stack_seralizer::ItemStackSerializer,
     java::client::play::{CSetEquipment, MetadataSerializer},
@@ -1137,7 +1139,17 @@ impl LivingEntity {
         }
     }
 
+    pub(crate) fn is_using_item(&self) -> bool {
+        self.livings_flags.load(Ordering::Relaxed) & Self::USING_ITEM_FLAG != 0
+    }
+
     pub fn set_active_hand(&self, hand: Hand, stack: ItemStack, duration: i32) {
+        if !stack.is_empty() && !self.is_using_item() {
+            self.replace_active_hand(hand, stack, duration);
+        }
+    }
+
+    pub(super) fn replace_active_hand(&self, hand: Hand, stack: ItemStack, duration: i32) {
         let is_blocking = stack.get_data_component::<BlocksAttacksImpl>().is_some();
         self.cause_use_vibration(
             &stack,
@@ -5201,10 +5213,20 @@ impl EntityBase for LivingEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             if let Some(item) = item_in_use.as_ref() {
+                let player = caller.get_player();
+                if let Some(player) = player
+                    && !item.is_empty()
+                    && self.is_using_item()
+                {
+                    player.try_send_client_packet(&CEntityStatus::new(
+                        self.entity.entity_id,
+                        EntityStatus::UseItemComplete as i8,
+                    ));
+                }
                 // Consume item
                 self.consume_food_and_effects(caller, item);
 
-                if let Some(player) = caller.get_player() {
+                if let Some(player) = player {
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
                             item_id: format!("minecraft:{}", item.item.registry_key),

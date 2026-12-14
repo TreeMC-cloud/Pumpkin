@@ -90,7 +90,11 @@ impl JavaClient {
         }}
     }
 
-    fn prepare_hand_item_for_use(player: &Arc<Player>, hand: Hand, held: &mut ItemStack) {
+    pub(crate) fn prepare_hand_item_for_use(
+        player: &Arc<Player>,
+        hand: Hand,
+        held: &mut ItemStack,
+    ) {
         let inventory = player.inventory();
 
         let group = held
