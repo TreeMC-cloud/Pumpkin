@@ -3,7 +3,8 @@ use std::sync::{Arc, Weak};
 
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag::Taggable;
-use pumpkin_data::{Difficulty, damage::DamageType, sound::Sound, tracked_data};
+use pumpkin_data::{damage::DamageType, sound::Sound, tracked_data};
+use pumpkin_util::Difficulty;
 
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::goal::{Controls, Goal};
