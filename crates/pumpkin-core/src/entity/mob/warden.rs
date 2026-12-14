@@ -16,6 +16,7 @@ use pumpkin_data::{
     sound::{Sound, SoundCategory},
 };
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use uuid::Uuid;
@@ -364,6 +365,7 @@ impl Goal for EmergeGoal {
         let entity = &mob.get_mob_entity().living_entity.entity;
         if entity.pose.load() == EntityPose::Emerging {
             entity.set_pose(EntityPose::Standing);
+            entity.data.store(0, Ordering::Relaxed);
         }
     }
 
@@ -473,6 +475,7 @@ impl WardenEntity {
     pub fn emerge(&self) {
         let entity = &self.mob_entity.living_entity.entity;
         entity.set_pose(EntityPose::Emerging);
+        entity.data.store(1, Ordering::Relaxed);
         self.emerge_ticks.store(EMERGE_DURATION, Ordering::Relaxed);
         entity.world.load().play_sound_fine(
             Sound::EntityWardenAgitated,
@@ -585,9 +588,15 @@ impl Mob for WardenEntity {
 
     fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
         let entity = &self.mob_entity.living_entity.entity;
-        let bounding_box = entity.bounding_box.load();
-        !level.contains_any_liquid(bounding_box)
+        let position = entity.pos.load();
+        let full_height_box = BoundingBox::new_from_pos(
+            position.x,
+            position.y,
+            position.z,
+            &Entity::type_dimensions(entity.entity_type),
+        );
+        !level.contains_any_liquid(full_height_box)
             && level.world().is_unobstructed(entity)
-            && level.is_space_empty(bounding_box)
+            && level.is_space_empty(full_height_box)
     }
 }
