@@ -3056,7 +3056,14 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.layers.len() as i32))?;
         for layer in &self.layers {
-            if let Some(pattern) =
+            if let Some(raw_id) = layer
+                .pattern
+                .strip_prefix("#registry_id:")
+                .and_then(|s| s.parse::<i32>().ok())
+                .and_then(|id| id.checked_add(1))
+            {
+                seq.write_var_int(&VarInt(raw_id))?;
+            } else if let Some(pattern) =
                 pumpkin_data::banner_pattern::BannerPattern::from_name(&layer.pattern)
             {
                 seq.write_var_int(&VarInt::from(pattern.id() as i32 + 1))?;
@@ -3072,6 +3079,7 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         const MAX_LAYERS: usize = 64;
+        const MAX_DYNAMIC_BANNER_REGISTRY_ID: usize = 65_535;
         let len = read_count(seq, MAX_LAYERS)?;
         let mut layers = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
         for _ in 0..len {
@@ -3079,6 +3087,11 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
             let pattern = if holder_id == 0 {
                 let asset_id = seq.get_str()?.to_string();
                 let _translation_key = seq.get_str()?;
+                if asset_id.starts_with('#') {
+                    return Err(ReadingError::Message(
+                        "Invalid inline BannerPattern asset id".to_string(),
+                    ));
+                }
                 asset_id
             } else {
                 let registry_id = holder_id
@@ -3089,14 +3102,15 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
                             "Invalid BannerPattern holder id {holder_id}"
                         ))
                     })?;
-                pumpkin_data::banner_pattern::BannerPattern::all()
-                    .get(registry_id)
-                    .map(|p| p.asset_id().to_string())
-                    .ok_or_else(|| {
-                        ReadingError::Message(format!(
-                            "Unknown BannerPattern registry id {registry_id}"
-                        ))
-                    })?
+                if let Some(known) = pumpkin_data::banner_pattern::BannerPattern::all().get(registry_id) {
+                    known.asset_id().to_string()
+                } else if registry_id <= MAX_DYNAMIC_BANNER_REGISTRY_ID {
+                    format!("#registry_id:{registry_id}")
+                } else {
+                    return Err(ReadingError::Message(format!(
+                        "BannerPattern registry id {registry_id} exceeds maximum"
+                    )));
+                }
             };
             let color = u8::try_from(seq.get_var_int()?.0)
                 .ok()
