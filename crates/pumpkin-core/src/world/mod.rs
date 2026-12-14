@@ -6438,19 +6438,6 @@ impl World {
         self.discard_entity(entity);
     }
 
-    /// Registers a server-side sub-entity (such as `EnderDragonPart`) in `entities`
-    /// for hit-testing/lookup without broadcasting `CAddEntity` to clients.
-    pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) {
-        let id = entity.get_entity().entity_id;
-        self.entities.rcu(|current| {
-            let mut next = (**current).clone();
-            if !next.iter().any(|e| e.get_entity().entity_id == id) {
-                next.push(entity.clone());
-            }
-            next
-        });
-    }
-
     /// Unregisters a silently added sub-entity without broadcasting `CRemoveEntities`.
     pub fn remove_entity_silent(&self, entity_id: i32) {
         self.entities.rcu(|current| {

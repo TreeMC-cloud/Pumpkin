@@ -256,7 +256,7 @@ impl EnderDragonEntity {
                 &EntityType::ENDER_DRAGON,
             );
             let part = Arc::new(EnderDragonPart::new(part_entity, dragon_uuid));
-            world.add_entity_silent(part.clone() as Arc<dyn EntityBase>);
+            let _ = world.add_entity_silent(part.clone() as Arc<dyn EntityBase>);
             parts.push(part);
         }
 
