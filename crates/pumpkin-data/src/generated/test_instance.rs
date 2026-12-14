@@ -294,6 +294,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:heavy_weighted_pressure_plate_signal_1" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/heavy_weighted_pressure_plate_signal_1.json"
         )),
+        "pumpkin:honey_block_supports_attached_blocks" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/honey_block_supports_attached_blocks.json"
+        )),
+        "pumpkin:honey_pushed_sideways_drags_entities" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/honey_pushed_sideways_drags_entities.json"
+        )),
         "pumpkin:hopper_chain_three_hoppers_to_chest" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/hopper_chain_three_hoppers_to_chest.json"
         )),
@@ -612,6 +618,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:slime_splits_into_named_halves" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/slime_splits_into_named_halves.json"
         )),
+        "pumpkin:slime_pushed_up_launches_entities" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/slime_pushed_up_launches_entities.json"
+        )),
         "pumpkin:smoker_cooks_raw_beef" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/smoker_cooks_raw_beef.json"
         )),
@@ -740,6 +749,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:wall_under_full_block_turns_tall" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wall_under_full_block_turns_tall.json"
+        )),
+        "pumpkin:wall_under_honey_block_turns_tall" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wall_under_honey_block_turns_tall.json"
         )),
         "pumpkin:wandering_trader_stays_when_player_is_far" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wandering_trader_stays_when_player_is_far.json"
@@ -877,6 +889,8 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:goat_snaps_horn_on_block",
         "pumpkin:hanging_lantern_breaks_when_ceiling_removed",
         "pumpkin:heavy_weighted_pressure_plate_signal_1",
+        "pumpkin:honey_block_supports_attached_blocks",
+        "pumpkin:honey_pushed_sideways_drags_entities",
         "pumpkin:hopper_chain_three_hoppers_to_chest",
         "pumpkin:hopper_feeds_furnace_top_and_side",
         "pumpkin:hopper_locked_by_redstone_stops_transfer",
@@ -983,6 +997,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:slime_hurts_iron_golem_on_contact",
         "pumpkin:slime_scales_in_place",
         "pumpkin:slime_splits_into_named_halves",
+        "pumpkin:slime_pushed_up_launches_entities",
         "pumpkin:smoker_cooks_raw_beef",
         "pumpkin:snow_golem_horizontal_pattern_spawns",
         "pumpkin:snow_golem_pattern_spawns",
@@ -1026,6 +1041,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:wall_straight_line_has_no_center_post",
         "pumpkin:wall_torch_breaks_when_wall_removed",
         "pumpkin:wall_under_full_block_turns_tall",
+        "pumpkin:wall_under_honey_block_turns_tall",
         "pumpkin:wandering_trader_stays_when_player_is_far",
         "pumpkin:water_flow_breaks_redstone_torch",
         "pumpkin:water_flows_downward_into_hole",
