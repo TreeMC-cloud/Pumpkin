@@ -1,0 +1,59 @@
+name: Fast Windows Release
+
+on:
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+    inputs:
+      release_lto:
+        description: LTO mode for the release build (off, thin or fat)
+        required: false
+        default: "off"
+        type: choice
+        options:
+          - "off"
+          - thin
+          - fat
+      release_codegen_units:
+        description: Codegen units for the release build
+        required: false
+        default: "16"
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_LTO: ${{ inputs.release_lto || 'off' }}
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.release_codegen_units || '16' }}
+
+jobs:
+  build_windows_x64:
+    name: Build Windows x64 Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Setup Rust stable
+        run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fast-win-x64-release
+      - name: Build release
+        run: cargo build --release
+      - name: Prepare artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/release/pumpkin.exe" "dist/pumpkin-X64-Windows.exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pumpkin-X64-Windows.exe
+          compression-level: 9
+          path: dist/pumpkin-X64-Windows.exe
