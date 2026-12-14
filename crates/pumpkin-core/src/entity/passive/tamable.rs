@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crossbeam::atomic::AtomicCell;
@@ -132,9 +133,16 @@ pub trait TamableAnimal: Animal {
         if other.get_entity().entity_uuid == owner_uuid {
             return Some(true);
         }
+        Some(self.tame_owner()?.considers_entity_as_ally(other))
+    }
+
+    /// The owner of a tame animal while they are in its world.
+    fn tame_owner(&self) -> Option<Arc<Player>> {
+        if !self.is_tame() {
+            return None;
+        }
         let world = self.get_mob_entity().living_entity.entity.world.load();
-        let owner = world.get_player_by_uuid(owner_uuid)?;
-        Some(owner.considers_entity_as_ally(other))
+        world.get_player_by_uuid(self.get_owner()?)
     }
 
     fn set_owner(&self, owner: Option<Uuid>) {

@@ -200,6 +200,7 @@ mod player_touch;
 mod tnt_bench;
 pub(crate) use player_touch::pickup_area;
 pub mod scoreboard;
+pub mod waypoint;
 pub mod weather;
 
 pub use environment::EnvironmentAttributes;
@@ -342,6 +343,9 @@ pub struct World {
     pub min_y: i32,
     /// The world's weather, including rain and thunder levels.
     pub weather: std::sync::Mutex<Weather>,
+    /// Locator bar connections between the players in this world.
+    waypoint_manager: std::sync::Mutex<waypoint::ServerWaypointManager>,
+    scoreboard_save: std::sync::Mutex<()>,
     /// Block Behaviour
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
@@ -503,21 +507,21 @@ impl World {
         let dragon_fight = (dimension.minecraft_name == Dimension::THE_END.minecraft_name)
             .then(|| std::sync::Mutex::new(dragon_fight::DragonFight::new()));
 
-        let custom_data_path = level
-            .level_folder
-            .root_folder
-            .join("pumpkin_custom_data.nbt");
-        let custom_data = if custom_data_path.exists()
-            && let Ok(bytes) = std::fs::read(&custom_data_path)
-            && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(
-                &mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut std::io::Cursor::new(
-                    bytes,
-                )),
-            ) {
-            nbt.root_tag
-        } else {
-            NbtCompound::new()
-        };
+        let custom_data = std::fs::read(
+            level
+                .level_folder
+                .root_folder
+                .join("pumpkin_custom_data.nbt"),
+        )
+        .ok()
+        .and_then(|bytes| {
+            let mut reader = std::io::Cursor::new(bytes);
+            pumpkin_nbt::Nbt::read_unnamed(&mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+                &mut reader,
+            ))
+            .ok()
+        })
+        .map_or_else(NbtCompound::new, |nbt| nbt.root_tag);
 
         let scoreboard = server.upgrade().map_or_else(Arc::default, |server| {
             let _ = level.rt_handle.set(server.runtime.clone());
@@ -559,6 +563,8 @@ impl World {
             level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
+            waypoint_manager: std::sync::Mutex::default(),
+            scoreboard_save: std::sync::Mutex::default(),
             block_registry,
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
@@ -1329,6 +1335,35 @@ impl World {
         }
     }
 
+    pub(crate) fn update_entity_waypoint(&self, entity: &dyn EntityBase) {
+        if waypoint::ServerWaypointManager::is_transmitting(entity) {
+            let base = entity.get_entity();
+            if let Some(registered) = self.get_entity_by_id(base.entity_id) {
+                base.waypoint_team_color
+                    .store(entity.get_team().and_then(|team| team.color));
+                self.with_waypoints(|manager, enabled| manager.track_waypoint(registered, enabled));
+            }
+        } else if entity.get_entity().waypoint_tracked.load(Ordering::Relaxed) {
+            self.with_waypoints(|manager, _| manager.untrack_waypoint(entity));
+        }
+    }
+
+    /// Runs `f` on the locator bar manager, handing it the current `locator_bar` rule.
+    ///
+    /// Don't call back into the manager from `f`, the lock isn't reentrant.
+    pub(crate) fn with_waypoints<R>(
+        &self,
+        f: impl FnOnce(&mut waypoint::ServerWaypointManager, bool) -> R,
+    ) -> R {
+        let mut manager = self
+            .waypoint_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Read under the lock, so a stale value can't restore connections after a rule change.
+        let locator_bar = self.level_info.load().game_rules.locator_bar;
+        f(&mut manager, locator_bar)
+    }
+
     /// Vanilla `GameRules.set`. Returns whether `value` was applied.
     pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
         let current_info = self.level_info.load();
@@ -1354,6 +1389,11 @@ impl World {
             _ => return false,
         }
         self.level_info.store(Arc::new(new_info));
+        if *rule == GameRule::LocatorBar
+            && let Some(server) = self.server.upgrade()
+        {
+            waypoint::on_locator_bar_changed(&server);
+        }
         if *rule == GameRule::AdvanceTime {
             let level_time = self
                 .level_time
@@ -1506,6 +1546,7 @@ impl World {
                 translate,
                 bedrock_translate,
                 with,
+                ..
             } => {
                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
                 let parameters = with
@@ -4389,6 +4430,9 @@ impl World {
         // Vanilla `level.addNewPlayer`: in-range viewers get the spawn from the tracker.
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
+        self.with_waypoints(|waypoints, locator_bar| {
+            waypoints.on_tracking_start(&player, locator_bar);
+        });
 
         self.send_player_equipment(&player);
         player
@@ -4752,6 +4796,9 @@ impl World {
         // Vanilla `level.addNewPlayer`: in-range viewers get the spawn from the tracker.
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
+        self.with_waypoints(|waypoints, locator_bar| {
+            waypoints.on_tracking_start(player, locator_bar);
+        });
 
         // Broadcast metadata to Java players so they can correctly interact with the new player
         let skin_parts = player.config.load().skin_parts;
@@ -5407,6 +5454,7 @@ impl World {
 
         // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
         player.set_client_loaded(false);
+        player.reset_scoreboard_values_on_respawn(keep_inventory);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
             player.inventory.clear();
@@ -6112,6 +6160,9 @@ impl World {
 
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
+        self.with_waypoints(|waypoints, locator_bar| {
+            waypoints.on_tracking_start(player, locator_bar);
+        });
         if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             self.broadcast_simulated_player_tab_list_visibility(player);
         }
@@ -6208,6 +6259,7 @@ impl World {
         if let Some(ref player) = removed_player {
             self.entity_tracker
                 .remove_entity(player.as_ref() as &dyn EntityBase, self);
+            self.with_waypoints(|waypoints, _| waypoints.remove_player(player));
             let uuid = player.gameprofile.id;
             let entity_id = player.entity_id();
 
@@ -6492,6 +6544,13 @@ impl World {
         });
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
+        }
+        if entity.get_player().is_none() {
+            let name = entity.get_scoreboard_name();
+            self.scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entity_removed(self, &name);
         }
         true
     }
@@ -9558,6 +9617,37 @@ impl ChunkSaveHook for World {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool) {
         self.sync_block_entities_to_chunk(chunk, unloading);
     }
+
+    fn before_world_save(&self) {
+        if let Err(error) = self.save_scoreboard() {
+            warn!("Failed to save scoreboard: {error}");
+        }
+    }
+}
+
+impl World {
+    pub(crate) fn save_scoreboard(&self) -> std::io::Result<()> {
+        if self.dimension != Dimension::OVERWORLD {
+            return Ok(());
+        }
+        let Some(server) = self.server.upgrade() else {
+            return Ok(());
+        };
+        let root = &self.level.level_folder.root_folder;
+        if *root != server.basic_config.get_world_path() {
+            return Ok(());
+        }
+        let _save = self
+            .scoreboard_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let snapshot = self
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        snapshot.save(root)
+    }
 }
 
 pub struct WorldPortal(pub Arc<World>);
@@ -10340,6 +10430,83 @@ mod tests {
         let loaded = reopened.activate_entity_chunk(&chunk).unwrap_or_default();
         assert!(matches!(&loaded[..], [entity] if entity.get_entity().entity_uuid == uuid));
         reopened.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn removed_entity_leaves_its_team_and_scores() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::command::argument_types::entity_selector::EntitySelectorPredicate;
+        use crate::entity::{
+            Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+        };
+        use crate::world::scoreboard::{
+            CollisionRule, NameTagVisibility, ScoreboardObjective, Team,
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_protocol::java::client::play::RenderType;
+        use pumpkin_util::{
+            math::{bounds::IntBounds, vector3::Vector3},
+            text::{TextComponent, color::NamedColor},
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        world.spawn_entity_non_save(cow.clone());
+        let name = cow.get_scoreboard_name();
+        let scoreboard = || {
+            world
+                .scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        scoreboard().add_team(
+            &*world,
+            Team {
+                name: "red".to_string(),
+                display_name: TextComponent::text("red"),
+                options: 0,
+                nametag_visibility: NameTagVisibility::Always,
+                collision_rule: CollisionRule::Always,
+                color: Some(NamedColor::Red),
+                death_message_visibility: NameTagVisibility::Always,
+                player_prefix: TextComponent::empty(),
+                player_suffix: TextComponent::empty(),
+                players: vec![name.clone()],
+            },
+        );
+        scoreboard().add_objective(
+            &*world,
+            ScoreboardObjective::new(
+                "points",
+                TextComponent::text("points"),
+                RenderType::Integer,
+                None,
+                crate::world::scoreboard::ObjectiveCriterion::Dummy,
+            ),
+        );
+        scoreboard().set_score_value(&*world, name.clone(), "points", 3);
+        let matches_score = |objective: &str, value| {
+            EntitySelectorPredicate::Scores(
+                [(objective.to_owned(), IntBounds::new(value, value))].into(),
+            )
+            .test(cow.as_ref())
+        };
+        assert!(matches_score("points", 3));
+        assert!(!matches_score("missing", 0));
+        assert!(EntitySelectorPredicate::Team("red".to_owned(), false).test(cow.as_ref()));
+        assert!(!EntitySelectorPredicate::Team(String::new(), false).test(cow.as_ref()));
+        let score_before = scoreboard().get_score_value(&name, "points");
+        world.remove_entity(cow.as_ref());
+        let in_team = scoreboard().get_entity_team(&name).is_some();
+        let score = scoreboard().get_score_value(&name, "points");
+        world.level.shutdown().await;
+        assert!(!in_team);
+        assert_eq!((score_before, score), (Some(3), None));
         Ok(())
     }
 

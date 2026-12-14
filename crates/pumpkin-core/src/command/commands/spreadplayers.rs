@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use pumpkin_data::block_properties::is_air;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockState, BlockStateId, translation};
@@ -17,6 +19,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::entity::{EntityBase, player::Player};
 use crate::world::World;
 
 const DESCRIPTION: &str = "Teleports entities to random surface locations within an area.";
@@ -226,13 +229,36 @@ async fn spread_positions(
     Ok(())
 }
 
-/// Returns the average distance from each pile to its closest neighbor.
-fn average_min_distance(piles: &[Pile]) -> f64 {
+/// Returns which pile each target belongs to: its team's, or its own.
+fn pile_indices(targets: &[Arc<dyn EntityBase>], respect_teams: bool) -> Vec<usize> {
+    if !respect_teams {
+        return (0..targets.len()).collect();
+    }
+    // Everything but a player on a team shares the pile without one.
+    let mut teams = Vec::new();
+    targets
+        .iter()
+        .map(|target| {
+            let team = target.get_player().and_then(Player::get_team_name);
+            teams
+                .iter()
+                .position(|known| *known == team)
+                .unwrap_or_else(|| {
+                    teams.push(team);
+                    teams.len() - 1
+                })
+        })
+        .collect()
+}
+
+/// Returns the average distance from each target's pile to the closest other pile.
+fn average_min_distance(piles: &[Pile], pile_indices: &[usize]) -> f64 {
     if piles.len() < 2 {
         return 0.0;
     }
     let mut total = 0.0;
-    for pile in piles {
+    for &index in pile_indices {
+        let pile = &piles[index];
         let mut closest = f64::MAX;
         for other in piles {
             if !std::ptr::eq(pile, other) {
@@ -242,7 +268,7 @@ fn average_min_distance(piles: &[Pile]) -> f64 {
         total += closest;
     }
     #[expect(clippy::cast_precision_loss)]
-    let count = piles.len() as f64;
+    let count = pile_indices.len() as f64;
     total / count
 }
 
@@ -283,7 +309,8 @@ impl CommandExecutor for SpreadPlayersExecutor {
             min_y + world.dimension.height
         };
 
-        let pile_count = if respect_teams { 1 } else { targets.len() };
+        let pile_indices = pile_indices(&targets, respect_teams);
+        let pile_count = pile_indices.iter().max().map_or(0, |last| last + 1);
         let error_type = if respect_teams {
             &FAILED_TEAMS_ERROR_TYPE
         } else {
@@ -318,8 +345,8 @@ impl CommandExecutor for SpreadPlayersExecutor {
                 return;
             }
 
-            for (index, target) in targets.iter().enumerate() {
-                let pile = piles[index % pile_count];
+            for (target, &index) in targets.iter().zip(&pile_indices) {
+                let pile = piles[index];
                 let (y, _) = pile.read_column(&world, max_height).await;
                 target.teleport(
                     Vector3::new(pile.x.floor() + 0.5, f64::from(y), pile.z.floor() + 0.5),
@@ -329,7 +356,7 @@ impl CommandExecutor for SpreadPlayersExecutor {
                 );
             }
 
-            let average_distance = average_min_distance(&piles);
+            let average_distance = average_min_distance(&piles, &pile_indices);
 
             let success_key = if respect_teams {
                 translation::java::COMMANDS_SPREADPLAYERS_SUCCESS_TEAMS

@@ -38,6 +38,20 @@ pub fn parse_loot_table_with_predicates(
     Parser { predicates }.table(&serde_json::from_str::<Value>(json).ok()?)
 }
 
+/// Parses an item modifier: one function or a list of them.
+/// Returns `None` if any function is malformed or not implemented.
+#[must_use]
+pub fn parse_item_modifier(
+    value: &Value,
+    predicates: &impl Fn(&str) -> Option<Value>,
+) -> Option<Vec<Function>> {
+    let parser = Parser { predicates };
+    many(value)
+        .iter()
+        .map(|function| parser.function(function))
+        .collect()
+}
+
 struct Parser<'a, R> {
     predicates: &'a R,
 }
@@ -84,6 +98,14 @@ fn number(value: &Value) -> Option<i32> {
     value.as_f64().map(|number| number as i32)
 }
 
+/// Reads a boolean. Inline values come from SNBT, where it is a byte.
+#[must_use]
+pub fn flag(value: &Value) -> Option<bool> {
+    value
+        .as_bool()
+        .or_else(|| value.as_i64().map(|number| number != 0))
+}
+
 fn scalar(value: &Value) -> Option<f64> {
     value
         .as_f64()
@@ -103,11 +125,25 @@ fn level_based_chance(value: &Value) -> Option<(f32, f32)> {
     None
 }
 
-fn provider(value: &Value) -> Option<LootNumberProvider> {
+fn entity_target(name: &str) -> Option<LootEntityTarget> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "this" => LootEntityTarget::This,
+        "attacker" | "killer" => LootEntityTarget::Attacker,
+        "direct_attacker" | "direct_killer" => LootEntityTarget::DirectAttacker,
+        "attacking_player" => LootEntityTarget::AttackingPlayer,
+        "target_entity" => LootEntityTarget::TargetEntity,
+        "interacting_entity" => LootEntityTarget::InteractingEntity,
+        _ => return None,
+    })
+}
+
+#[must_use]
+pub fn provider(value: &Value) -> Option<LootNumberProvider> {
     if let Some(value) = scalar(value) {
         return Some(LootNumberProvider::Constant(value));
     }
     match kind(value) {
+        "constant" => Some(LootNumberProvider::Constant(scalar(value.get("value")?)?)),
         "uniform" | "" => Some(LootNumberProvider::Uniform {
             min: scalar(value.get("min")?)?,
             max: scalar(value.get("max")?)?,
@@ -116,6 +152,29 @@ fn provider(value: &Value) -> Option<LootNumberProvider> {
             n: number(value.get("n")?)?,
             probability: scalar(value.get("p")?)? as f32,
         }),
+        "score" => {
+            use super::LootScoreTarget;
+            let target = value.get("target")?;
+            let target = match kind(target) {
+                "fixed" => LootScoreTarget::Fixed(target.get("name")?.as_str()?.to_owned().into()),
+                "context" => {
+                    LootScoreTarget::Context(entity_target(target.get("target")?.as_str()?)?)
+                }
+                "" => LootScoreTarget::Context(entity_target(target.as_str()?)?),
+                _ => return None,
+            };
+            let fallback = match value.get("fallback") {
+                Some(value) => Some(super::LootProviderFallback::Dynamic(Box::new(provider(
+                    value,
+                )?))),
+                None => None,
+            };
+            Some(LootNumberProvider::Score {
+                target,
+                objective: value.get("score")?.as_str()?.to_owned().into(),
+                fallback,
+            })
+        }
         _ => None,
     }
 }
@@ -183,10 +242,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                     .or_else(|| value.get("name"))?
                     .as_str()?
                     .to_owned(),
-                expand: value
-                    .get("expand")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                expand: value.get("expand").and_then(flag).unwrap_or(false),
             },
             "loot_table" => {
                 let table = value.get("value").or_else(|| value.get("name"))?;
@@ -331,6 +387,10 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
             "inverted" => {
                 Condition::Inverted(Box::new(self.condition(value.get("term")?, depth + 1)?))
             }
+            "entity_scores" => Condition::EntityScores {
+                target: entity_target(value.get("entity")?.as_str()?)?,
+                scores: Value::Object(value.get("scores")?.as_object()?.clone()),
+            },
             "entity_properties" => Self::entity_properties(value)?,
             "damage_source_properties" => Self::damage_source_properties(value),
             "location_check" => Self::location_check(value)?,
@@ -344,15 +404,15 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                     .unwrap_or_else(|| serde_json::json!({})),
             ),
             "weather_check" => Condition::WeatherCheck {
-                raining: value.get("raining").and_then(Value::as_bool),
-                thundering: value.get("thundering").and_then(Value::as_bool),
+                raining: value.get("raining").and_then(flag),
+                thundering: value.get("thundering").and_then(flag),
             },
             "time_check" => {
                 let period = value.get("period").and_then(Value::as_u64);
                 let value = value.get("value").cloned().unwrap_or(Value::Null);
                 Condition::TimeCheck { value, period }
             }
-            "value_check" => {
+            "int_value_check" | "value_check" => {
                 let val = value.get("value").and_then(provider)?;
                 let range = value.get("range").cloned().unwrap_or(Value::Null);
                 Condition::ValueCheck { value: val, range }
@@ -383,18 +443,13 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
     }
 
     fn entity_properties(value: &Value) -> Option<Condition> {
-        let target = match value.get("entity").and_then(Value::as_str) {
-            Some("this") => LootEntityTarget::This,
-            Some("attacker" | "killer") => LootEntityTarget::Attacker,
-            Some("direct_attacker" | "direct_killer") => LootEntityTarget::DirectAttacker,
-            _ => return None,
-        };
+        let target = entity_target(value.get("entity")?.as_str()?)?;
         let mut predicate = value.get("predicate")?.as_object()?.clone();
         let mut conditions = Vec::new();
         if target == LootEntityTarget::This {
             for key in ["minecraft:flags", "flags"] {
                 if let Some(flags) = predicate.get_mut(key).and_then(Value::as_object_mut)
-                    && flags.get("is_on_fire").and_then(Value::as_bool) == Some(true)
+                    && flags.get("is_on_fire").and_then(flag) == Some(true)
                 {
                     conditions.push(Condition::EntityOnFire);
                     flags.remove("is_on_fire");
@@ -450,19 +505,19 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                 if let Some(name) = tag.get("id").and_then(Value::as_str) {
                     conditions.push(Condition::DamageSourceTag {
                         tag: name.trim_start_matches('#').to_owned(),
-                        expected: tag.get("expected").and_then(Value::as_bool).unwrap_or(true),
+                        expected: tag.get("expected").and_then(flag).unwrap_or(true),
                     });
                 }
             }
         }
-        for (flag, tag_name) in [
+        for (name, tag_name) in [
             ("is_projectile", "minecraft:is_projectile"),
             ("is_explosion", "minecraft:is_explosion"),
             ("is_fire", "minecraft:is_fire"),
             ("is_lightning", "minecraft:is_lightning"),
             ("is_fall", "minecraft:is_fall"),
         ] {
-            if let Some(expected) = predicate.get(flag).and_then(Value::as_bool) {
+            if let Some(expected) = predicate.get(name).and_then(flag) {
                 conditions.push(Condition::DamageSourceTag {
                     tag: tag_name.to_owned(),
                     expected,
@@ -478,102 +533,100 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
     }
 
     fn functions(&self, value: &Value) -> Vec<Function> {
-        let Some(functions) = value.get("modifier").or_else(|| value.get("functions")) else {
-            return Vec::new();
-        };
-        many(functions)
+        value
+            .get("modifier")
+            .or_else(|| value.get("functions"))
+            .map_or(&[][..], many)
             .iter()
-            .filter_map(|function| {
-                let kind = match kind(function) {
-                    "set_count" => {
-                        let count = provider(function.get("count")?)?;
-                        LootFunctionKind::SetCount {
-                            count,
-                            add: function
-                                .get("add")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false),
-                        }
-                    }
-                    "furnace_smelt" => LootFunctionKind::FurnaceSmelt,
-                    "apply_bonus" => {
-                        let formula = function.get("formula").and_then(Value::as_str)?;
-                        let parameters = function.get("parameters");
-                        let formula = match formula.trim_start_matches("minecraft:") {
-                            "ore_drops" => LootBonusFormula::OreDrops,
-                            "uniform_bonus_count" => LootBonusFormula::UniformBonusCount(
-                                parameters
-                                    .and_then(|parameters| parameters.get("bonusMultiplier"))
-                                    .and_then(number)
-                                    .unwrap_or(1),
-                            ),
-                            "binomial_with_bonus_count" => {
-                                LootBonusFormula::BinomialWithBonusCount {
-                                    extra: parameters
-                                        .and_then(|parameters| parameters.get("extra"))
-                                        .and_then(number)
-                                        .unwrap_or(0),
-                                    probability: parameters
-                                        .and_then(|parameters| parameters.get("probability"))
-                                        .and_then(Value::as_f64)
-                                        .unwrap_or(0.0)
-                                        as f32,
-                                }
-                            }
-                            _ => return None,
-                        };
-                        LootFunctionKind::ApplyBonus(formula)
-                    }
-                    "enchanted_count_increase" | "looting_enchant" => {
-                        LootFunctionKind::EnchantedCountIncrease {
-                            count: provider(function.get("count")?)?,
-                            limit: function.get("limit").and_then(number).unwrap_or(0),
-                        }
-                    }
-                    "limit_count" => {
-                        let limit = function.get("limit")?;
-                        let (min, max) = if let Some(value) = scalar(limit) {
-                            (
-                                Some(LootNumberProvider::Constant(value)),
-                                Some(LootNumberProvider::Constant(value)),
-                            )
-                        } else {
-                            (
-                                match limit.get("min") {
-                                    Some(value) => Some(provider(value)?),
-                                    None => None,
-                                },
-                                match limit.get("max") {
-                                    Some(value) => Some(provider(value)?),
-                                    None => None,
-                                },
-                            )
-                        };
-                        LootFunctionKind::LimitCount { min, max }
-                    }
-                    "explosion_decay" => LootFunctionKind::ExplosionDecay,
-                    "set_stew_effect" => {
-                        LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
-                    }
+            .filter_map(|function| self.function(function))
+            .collect()
+    }
+
+    fn function(&self, function: &Value) -> Option<Function> {
+        let kind = match kind(function) {
+            "set_count" => {
+                let count = provider(function.get("count")?)?;
+                LootFunctionKind::SetCount {
+                    count,
+                    add: function.get("add").and_then(flag).unwrap_or(false),
+                }
+            }
+            "set_damage" => LootFunctionKind::SetDamage {
+                damage: provider(function.get("damage")?)?,
+                add: function.get("add").and_then(flag).unwrap_or(false),
+            },
+            "furnace_smelt" => LootFunctionKind::FurnaceSmelt,
+            "apply_bonus" => {
+                let formula = function.get("formula").and_then(Value::as_str)?;
+                let parameters = function.get("parameters");
+                let formula = match formula.trim_start_matches("minecraft:") {
+                    "ore_drops" => LootBonusFormula::OreDrops,
+                    "uniform_bonus_count" => LootBonusFormula::UniformBonusCount(
+                        parameters
+                            .and_then(|parameters| parameters.get("bonusMultiplier"))
+                            .and_then(number)
+                            .unwrap_or(1),
+                    ),
+                    "binomial_with_bonus_count" => LootBonusFormula::BinomialWithBonusCount {
+                        extra: parameters
+                            .and_then(|parameters| parameters.get("extra"))
+                            .and_then(number)
+                            .unwrap_or(0),
+                        probability: parameters
+                            .and_then(|parameters| parameters.get("probability"))
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0) as f32,
+                    },
                     _ => return None,
                 };
-                let enchantment = function
-                    .get("enchantment")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .or_else(|| match kind {
-                        LootFunctionKind::ApplyBonus(_) => Some("minecraft:fortune".to_owned()),
-                        LootFunctionKind::EnchantedCountIncrease { .. } => {
-                            Some("minecraft:looting".to_owned())
-                        }
-                        _ => None,
-                    });
-                Some(Function {
-                    kind,
-                    enchantment,
-                    condition: self.conditions(function),
-                })
-            })
-            .collect()
+                LootFunctionKind::ApplyBonus(formula)
+            }
+            "enchanted_count_increase" | "looting_enchant" => {
+                LootFunctionKind::EnchantedCountIncrease {
+                    count: provider(function.get("count")?)?,
+                    limit: function.get("limit").and_then(number).unwrap_or(0),
+                }
+            }
+            "limit_count" => {
+                let limit = function.get("limit")?;
+                let (min, max) = if let Some(value) = scalar(limit) {
+                    (
+                        Some(LootNumberProvider::Constant(value)),
+                        Some(LootNumberProvider::Constant(value)),
+                    )
+                } else {
+                    (
+                        match limit.get("min") {
+                            Some(value) => Some(provider(value)?),
+                            None => None,
+                        },
+                        match limit.get("max") {
+                            Some(value) => Some(provider(value)?),
+                            None => None,
+                        },
+                    )
+                };
+                LootFunctionKind::LimitCount { min, max }
+            }
+            "explosion_decay" => LootFunctionKind::ExplosionDecay,
+            "set_stew_effect" => LootFunctionKind::SetStewEffect(stew_effects(function)?.into()),
+            _ => return None,
+        };
+        let enchantment = function
+            .get("enchantment")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| match kind {
+                LootFunctionKind::ApplyBonus(_) => Some("minecraft:fortune".to_owned()),
+                LootFunctionKind::EnchantedCountIncrease { .. } => {
+                    Some("minecraft:looting".to_owned())
+                }
+                _ => None,
+            });
+        Some(Function {
+            kind,
+            enchantment,
+            condition: self.conditions(function),
+        })
     }
 }

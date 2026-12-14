@@ -621,9 +621,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if scoreboard.get_teams().is_empty() {
             return None;
         }
-        scoreboard
+        let own_team = scoreboard
             .get_entity_team(&self.get_scoreboard_name())
-            .cloned()
+            .cloned();
+        drop(scoreboard);
+        own_team.or_else(|| {
+            self.get_mob()
+                .and_then(mob::Mob::as_tamable)?
+                .tame_owner()?
+                .get_team()
+        })
     }
 
     /// The team name alone, which is all the ally checks need. Worth having because
@@ -641,9 +648,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if scoreboard.get_teams().is_empty() {
             return None;
         }
-        scoreboard
+        let own_team = scoreboard
             .get_entity_team(&self.get_scoreboard_name())
-            .map(|team| team.name.clone())
+            .map(|team| team.name.clone());
+        drop(scoreboard);
+        own_team.or_else(|| {
+            self.get_mob()
+                .and_then(mob::Mob::as_tamable)?
+                .tame_owner()?
+                .get_team_name()
+        })
     }
 
     fn considers_entity_as_ally(&self, other: &dyn EntityBase) -> bool {
@@ -1452,27 +1466,31 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .load()
             .as_ref()
             .clone()
-            .unwrap_or(TextComponent::translate_cross(
-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                [],
-            ))
+            .unwrap_or_else(|| self.get_type_name())
+    }
+
+    /// The name of an entity without a custom name.
+    fn get_type_name(&self) -> TextComponent {
+        if let Some(name) = self.get_mob().and_then(mob::Mob::get_mob_type_name) {
+            return name;
+        }
+        let key = format!(
+            "entity.minecraft.{}",
+            self.get_entity().entity_type.resource_name
+        );
+        TextComponent::translate_cross(key.clone(), key, [])
     }
 
     fn get_display_name(&self) -> TextComponent {
-        // TODO: team color
+        self.get_display_name_with_team(self.get_team().as_ref())
+    }
+
+    fn get_display_name_with_team(
+        &self,
+        team: Option<&crate::world::scoreboard::Team>,
+    ) -> TextComponent {
         let entity = self.get_entity();
-        let mut name =
-            entity
-                .custom_name
-                .load()
-                .as_ref()
-                .clone()
-                .unwrap_or(TextComponent::translate_cross(
-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
-                    [],
-                ));
+        let mut name = crate::world::scoreboard::Team::format_member_name(team, self.get_name());
         let name_clone = name.clone();
         name = name.hover_event(HoverEvent::show_entity(
             entity.entity_uuid.to_string(),
@@ -1899,6 +1917,8 @@ pub struct Entity {
     pub no_physics: AtomicBool,
     /// Vanilla `firstTick`: true until the first base tick has run.
     pub first_tick: AtomicBool,
+    pub(crate) waypoint_tracked: AtomicBool,
+    pub(crate) waypoint_team_color: AtomicCell<Option<pumpkin_util::text::color::NamedColor>>,
     pub synched_data: synched_entity_data::SynchedEntityData,
     /// Multiplies movement for one tick before being reset
     pub movement_multiplier: AtomicCell<Vector3<f64>>,
@@ -2239,6 +2259,8 @@ impl Entity {
             scoreboard_tags: std::sync::Mutex::new(HashSet::new()),
             no_physics: AtomicBool::new(false),
             first_tick: AtomicBool::new(true),
+            waypoint_tracked: AtomicBool::new(false),
+            waypoint_team_color: AtomicCell::new(None),
             synched_data: synched_entity_data::SynchedEntityData::new(),
             movement_multiplier: AtomicCell::new(Vector3::default()),
             piston_deltas: AtomicCell::new(PistonDeltas::default()),
@@ -2708,6 +2730,16 @@ impl Entity {
             }
             if let Some(behavior) = &self.behavior {
                 behavior.on_position_changed(self, old_block_pos);
+            }
+
+            if (self.entity_type == &EntityType::PLAYER
+                || self.waypoint_tracked.load(Ordering::Relaxed))
+                && !self.first_tick.load(Ordering::Relaxed)
+                && !self.removed.load(Ordering::Relaxed)
+            {
+                self.world.load().with_waypoints(|waypoints, locator_bar| {
+                    waypoints.on_entity_moved(&self.entity_uuid, locator_bar);
+                });
             }
         }
     }
@@ -7490,7 +7522,18 @@ impl Entity {
             self.riding_cooldown
                 .store(riding_cooldown - 1, Ordering::Relaxed);
         }
-        self.first_tick.store(false, Ordering::Relaxed);
+        if self.first_tick.swap(false, Ordering::Relaxed) {
+            let world = self.world.load();
+            if self.waypoint_tracked.load(Ordering::Relaxed) {
+                world.with_waypoints(|manager, enabled| {
+                    manager.on_entity_moved(&self.entity_uuid, enabled);
+                });
+            } else if caller.get_player().is_none()
+                && crate::world::waypoint::ServerWaypointManager::is_transmitting(caller)
+            {
+                world.update_entity_waypoint(caller);
+            }
+        }
     }
 }
 

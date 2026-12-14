@@ -11,7 +11,9 @@ use crate::pumpkin::{
     },
 };
 use crate::state::{PluginHostState, ScoreboardProvider};
-use pumpkin_core::world::scoreboard::{ScoreboardObjective, ScoreboardScore, Team};
+use pumpkin_core::world::scoreboard::{
+    ObjectiveCriterion, ScoreboardObjective, ScoreboardScore, Team,
+};
 use pumpkin_protocol::NumberFormat;
 use pumpkin_protocol::codec::var_int::VarInt;
 
@@ -67,7 +69,8 @@ impl scoreboard::HostScoreboard for PluginHostState {
             RenderType::Hearts => pumpkin_protocol::java::client::play::RenderType::Hearts,
         };
 
-        let objective = ScoreboardObjective::new(name, display_name, rt, nf, "dummy");
+        let objective =
+            ScoreboardObjective::new(name, display_name, rt, nf, ObjectiveCriterion::Dummy);
 
         match provider {
             ScoreboardProvider::World(world) => {
@@ -102,7 +105,8 @@ impl scoreboard::HostScoreboard for PluginHostState {
             RenderType::Hearts => pumpkin_protocol::java::client::play::RenderType::Hearts,
         };
 
-        let objective = ScoreboardObjective::new(name, display_name, rt, nf, "dummy");
+        let objective =
+            ScoreboardObjective::new(name, display_name, rt, nf, ObjectiveCriterion::Dummy);
 
         match provider {
             ScoreboardProvider::World(world) => {
@@ -535,19 +539,25 @@ impl scoreboard::HostScoreboard for PluginHostState {
         settings: TeamSettings,
     ) -> wasmtime::Result<()> {
         let provider = self.get(&res)?.clone();
-        let team = map_team_settings(name, settings, self)?;
+        let mut team = map_team_settings(name, settings, self)?;
         match provider {
             ScoreboardProvider::World(world) => {
-                world
-                    .scoreboard
-                    .lock_ignore_poison()
-                    .update_team(world.as_ref(), team);
+                let mut scoreboard = world.scoreboard.lock_ignore_poison();
+                if let Some(existing) = scoreboard.get_team(&team.name) {
+                    team.death_message_visibility = existing.death_message_visibility;
+                    team.players.clone_from(&existing.players);
+                }
+                scoreboard.update_team(world.as_ref(), team);
             }
             ScoreboardProvider::Player(player) => {
                 let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
                 if let Some(pumpkin_core::entity::player::CustomScoreboard::Java(sb)) =
                     custom_guard.as_mut()
                 {
+                    if let Some(existing) = sb.get_team(&team.name) {
+                        team.death_message_visibility = existing.death_message_visibility;
+                        team.players.clone_from(&existing.players);
+                    }
                     sb.update_team(player.as_ref(), team);
                 }
             }
@@ -832,7 +842,8 @@ fn map_team_settings(
                 pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam
             }
         },
-        color: map_named_color(settings.color),
+        color: Some(map_named_color(settings.color)),
+        death_message_visibility: pumpkin_core::world::scoreboard::NameTagVisibility::Always,
         player_prefix,
         player_suffix,
         players: Vec::new(),
@@ -909,7 +920,10 @@ fn map_team_to_settings(
         pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam => CollisionRule::PushOwnTeam,
     };
 
-    let color = map_named_color_rev(team.color);
+    let color = map_named_color_rev(
+        team.color
+            .unwrap_or(pumpkin_util::text::color::NamedColor::White),
+    );
 
     Ok(TeamSettings {
         display_name,

@@ -40,7 +40,7 @@ impl SummonEntityEffect {
         world: &Arc<World>,
         position: Vector3<f64>,
         owner: Option<&Arc<Player>>,
-        _entity: Option<&Entity>,
+        entity: Option<&Entity>,
     ) -> Option<Arc<dyn EntityBase>> {
         let block_pos = BlockPos::floored_v(position);
         if !world.is_in_build_limit(block_pos) {
@@ -59,6 +59,13 @@ impl SummonEntityEffect {
         }
 
         world.spawn_entity(spawned.clone());
+        if self.join_team
+            && let Some(team) = entity
+                .and_then(|entity| world.get_entity_by_id(entity.entity_id))
+                .and_then(|entity| entity.get_team_name())
+        {
+            spawned.get_entity().join_team(&team);
+        }
         Some(spawned)
     }
 }

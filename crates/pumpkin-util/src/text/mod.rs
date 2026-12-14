@@ -1,7 +1,8 @@
 use crate::identifier::Identifier;
 use crate::text::color::{ARGBColor, hsv_to_rgb};
 use crate::translation::{
-    Locale, get_translation, get_translation_text, reorder_substitutions, translation_to_pretty,
+    Locale, get_translation, get_translation_text, reorder_substitutions, translation_text_or,
+    translation_to_pretty,
 };
 use crate::version::JavaMinecraftVersion;
 use click::ClickEvent;
@@ -82,9 +83,15 @@ impl TextComponentBase {
                 compound.put_string("text", text.to_string());
             }
             TextContent::Translate {
-                translate, with, ..
+                translate,
+                with,
+                fallback,
+                ..
             } => {
                 compound.put_string("translate", translate.to_string());
+                if let Some(fallback) = fallback {
+                    compound.put_string("fallback", fallback.to_string());
+                }
                 if !with.is_empty() {
                     let list = with
                         .iter()
@@ -100,6 +107,29 @@ impl TextComponentBase {
                 compound.put_string("selector", selector.to_string());
                 if let Some(sep) = separator {
                     compound.put_string("separator", sep.to_string());
+                }
+            }
+            TextContent::Score { score } => {
+                let mut tag = pumpkin_nbt::NbtCompound::new();
+                tag.put_string("name", score.name.clone());
+                tag.put_string("objective", score.objective.clone());
+                compound.put_compound("score", tag);
+            }
+            TextContent::Nbt {
+                nbt,
+                interpret,
+                storage,
+                entity,
+                block,
+            } => {
+                compound.put_string("nbt", nbt.to_string());
+                if *interpret {
+                    compound.put_bool("interpret", true);
+                }
+                for (key, value) in [("storage", storage), ("entity", entity), ("block", block)] {
+                    if let Some(value) = value {
+                        compound.put_string(key, value.to_string());
+                    }
                 }
             }
             TextContent::Keybind { keybind } => {
@@ -435,8 +465,17 @@ impl TextComponentBase {
                 );
             }
             TextContent::Translate {
-                translate, with, ..
+                translate,
+                with,
+                fallback,
+                ..
             } => {
+                if let Some(fallback) = fallback {
+                    map.insert(
+                        "fallback".to_owned(),
+                        serde_json::Value::String(fallback.to_string()),
+                    );
+                }
                 map.insert(
                     "translate".to_string(),
                     serde_json::Value::String(translate.to_string()),
@@ -462,6 +501,38 @@ impl TextComponentBase {
                         "separator".to_string(),
                         serde_json::Value::String(sep.to_string()),
                     );
+                }
+            }
+            TextContent::Score { score } => {
+                map.insert(
+                    "score".to_owned(),
+                    serde_json::json!({
+                        "name": score.name,
+                        "objective": score.objective,
+                    }),
+                );
+            }
+            TextContent::Nbt {
+                nbt,
+                interpret,
+                storage,
+                entity,
+                block,
+            } => {
+                map.insert(
+                    "nbt".to_string(),
+                    serde_json::Value::String(nbt.to_string()),
+                );
+                if *interpret {
+                    map.insert("interpret".to_string(), serde_json::Value::Bool(true));
+                }
+                for (key, value) in [("storage", storage), ("entity", entity), ("block", block)] {
+                    if let Some(value) = value {
+                        map.insert(
+                            key.to_string(),
+                            serde_json::Value::String(value.to_string()),
+                        );
+                    }
                 }
             }
             TextContent::Keybind { keybind } => {
@@ -995,14 +1066,25 @@ impl TextComponentBase {
         let mut text = match *self.content {
             TextContent::Text { text } => text.into_owned(),
             TextContent::Translate {
-                translate, with, ..
-            } => translation_to_pretty(format!("minecraft:{translate}"), Locale::EnUs, with),
+                translate,
+                with,
+                fallback,
+                ..
+            } => translation_to_pretty(
+                format!("minecraft:{translate}"),
+                Locale::EnUs,
+                with,
+                fallback.as_deref(),
+            ),
             TextContent::EntityNames {
                 selector,
                 separator: _,
             } => selector.into_owned(),
             TextContent::Keybind { keybind } => keybind.into_owned(),
-            TextContent::Custom { key, with, .. } => translation_to_pretty(key, Locale::EnUs, with),
+            TextContent::Score { .. } | TextContent::Nbt { .. } => String::new(),
+            TextContent::Custom { key, with, .. } => {
+                translation_to_pretty(key, Locale::EnUs, with, None)
+            }
             TextContent::PlayerSprite { ref profile, .. } => profile
                 .0
                 .get_string("name")
@@ -1049,13 +1131,14 @@ impl TextComponentBase {
             TextContent::Translate {
                 translate,
                 bedrock_translate,
-                with: _,
+                ..
             } => {
                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
                 let _ = write!(text, "%{key}");
             }
             TextContent::EntityNames { selector, .. } => text.push_str(selector),
             TextContent::Keybind { keybind } => text.push_str(keybind),
+            TextContent::Score { .. } | TextContent::Nbt { .. } => {}
             TextContent::Custom { key, .. } => {
                 let _ = write!(text, "%{key}");
             }
@@ -1137,12 +1220,21 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                fallback,
             } => {
-                let key = bedrock_translate.as_ref().unwrap_or(translate);
-                text.push_str(&get_translation_text(key.to_string(), locale, with.clone()));
+                let key = bedrock_translate
+                    .as_ref()
+                    .map_or_else(|| format!("minecraft:{translate}"), ToString::to_string);
+                text.push_str(&translation_text_or(
+                    key,
+                    locale,
+                    with.clone(),
+                    fallback.as_deref(),
+                ));
             }
             TextContent::EntityNames { selector, .. } => text.push_str(selector),
             TextContent::Keybind { keybind } => text.push_str(keybind),
+            TextContent::Score { .. } | TextContent::Nbt { .. } => {}
             TextContent::Custom { key, with, .. } => {
                 text.push_str(&get_translation_text(key.clone(), locale, with.clone()));
             }
@@ -1179,15 +1271,22 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                fallback,
             } => {
                 let key = bedrock_translate.as_ref().unwrap_or(&translate);
-                get_translation_text(format!("minecraft:{key}"), locale, with)
+                translation_text_or(
+                    format!("minecraft:{key}"),
+                    locale,
+                    with,
+                    fallback.as_deref(),
+                )
             }
             TextContent::EntityNames {
                 selector,
                 separator: _,
             } => selector.into_owned(),
             TextContent::Keybind { keybind } => keybind.into_owned(),
+            TextContent::Score { .. } | TextContent::Nbt { .. } => String::new(),
             TextContent::Custom { key, with, .. } => get_translation_text(key, locale, with),
             TextContent::PlayerSprite { profile, .. } => profile
                 .0
@@ -1261,6 +1360,7 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                fallback,
             } => {
                 let mut translated_with = vec![];
                 for w in with {
@@ -1271,6 +1371,7 @@ impl TextComponentBase {
                         translate,
                         bedrock_translate,
                         with: translated_with,
+                        fallback,
                     }),
                     style: self.style,
                     extra: self.extra,
@@ -1358,7 +1459,12 @@ impl TextComponent {
     /// Parses a text component from its NBT representation
     #[must_use]
     pub fn from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Self {
-        Self::deserialize(nbt_de::TagDeserializer(tag)).unwrap_or_else(|_| Self::empty())
+        Self::try_from_nbt(tag).unwrap_or_else(|_| Self::empty())
+    }
+
+    /// Parses a text component from NBT and reports an invalid component.
+    pub fn try_from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Result<Self, serde::de::value::Error> {
+        Self::deserialize(nbt_de::TagDeserializer(tag))
     }
 
     /// Creates a new text component with plain text content.
@@ -1396,6 +1502,7 @@ impl TextComponent {
                 translate: key.into(),
                 bedrock_translate: None,
                 with: with.into().into_iter().map(|x| x.0).collect(),
+                fallback: None,
             }),
             style: Box::new(Style::default()),
             extra: vec![],
@@ -1430,6 +1537,7 @@ impl TextComponent {
                 translate: java_key.into(),
                 bedrock_translate: Some(bedrock_key.into()),
                 with: with.into().into_iter().map(|x| x.0).collect(),
+                fallback: None,
             }),
             style: Box::new(Style::default()),
             extra: vec![],
@@ -2161,6 +2269,9 @@ pub enum TextContent {
             deserialize_with = "short_form::arguments"
         )]
         with: Vec<TextComponentBase>,
+        /// Text the client shows when it has no translation for `translate`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<Cow<'static, str>>,
     },
     /// Displays the name of one or more entities found by a selector.
     EntityNames {
@@ -2170,12 +2281,31 @@ pub enum TextContent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         separator: Option<Cow<'static, str>>,
     },
+    /// Resolves a scoreboard holder and objective against server state.
+    Score { score: ScoreContent },
     /// A keybind identifier for a configurable control.
     ///
     /// See <https://minecraft.wiki/w/Controls#Configurable_controls> for available keybinds.
     Keybind {
         /// The keybind identifier (e.g., "key.forward").
         keybind: Cow<'static, str>,
+    },
+    /// NBT read from a storage, entity or block, resolved on the server before
+    /// sending (vanilla `NbtContents`).
+    Nbt {
+        nbt: Cow<'static, str>,
+        #[serde(
+            default,
+            skip_serializing_if = "std::ops::Not::not",
+            deserialize_with = "bool_or_byte"
+        )]
+        interpret: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        storage: Option<Cow<'static, str>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entity: Option<Cow<'static, str>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<Cow<'static, str>>,
     },
     /// A custom translation key for modded content.
     ///
@@ -2199,6 +2329,13 @@ pub enum TextContent {
         #[serde(default = "default_hat", deserialize_with = "bool_or_byte")]
         hat: bool,
     },
+}
+
+/// An unresolved scoreboard text component.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct ScoreContent {
+    pub name: String,
+    pub objective: String,
 }
 
 /// Vanilla draws the hat layer unless `hat` turns it off.

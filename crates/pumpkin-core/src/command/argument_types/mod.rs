@@ -11,6 +11,7 @@ macro_rules! examples {
 
 pub use pumpkin_command::argument_types::*;
 
+pub mod component;
 pub mod entity;
 pub mod entity_anchor;
 pub mod entity_selector;
@@ -20,5 +21,6 @@ pub mod objective;
 pub mod operation;
 pub mod resource_key;
 pub mod score_holder;
+pub mod style;
 pub mod team;
 pub mod template;

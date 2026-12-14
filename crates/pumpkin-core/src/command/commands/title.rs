@@ -4,7 +4,7 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
 use pumpkin_util::text::TextComponent;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
-use crate::command::argument_types::component::ComponentArgumentType;
+use crate::command::argument_types::component::{ComponentArgumentType, resolve};
 use crate::command::argument_types::entity::EntityArgumentType;
 use crate::command::argument_types::time::TimeArgumentType;
 use crate::command::context::command_context::CommandContext;
@@ -61,6 +61,7 @@ impl CommandExecutor for TitleExecutor {
         let mode = self.0;
 
         for target in &targets {
+            let text = resolve(text.clone(), context.source.as_ref(), Some(target.as_ref()))?;
             target.show_title(&text, &mode);
         }
 

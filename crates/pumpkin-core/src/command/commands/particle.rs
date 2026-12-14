@@ -1,10 +1,19 @@
 use std::sync::Arc;
 
+use std::borrow::Cow;
+
+use pumpkin_data::Block;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::translation;
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::tag::NbtTag;
+use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::CParticle;
+use pumpkin_protocol::ser::NetworkWriteExt;
 use pumpkin_util::PermissionLvl;
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
@@ -14,7 +23,7 @@ use crate::command::argument_types::coordinates::vec3::Vec3ArgumentType;
 use crate::command::argument_types::core::float::FloatArgumentType;
 use crate::command::argument_types::core::integer::IntegerArgumentType;
 use crate::command::argument_types::entity::EntityArgumentType;
-use crate::command::argument_types::particle::ParticleArgumentType;
+use crate::command::argument_types::particle::{ParticleArgumentType, ParticleWithOptions};
 use crate::command::context::command_context::CommandContext;
 use crate::command::context::command_source::CommandSource;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
@@ -31,10 +40,221 @@ const ERROR_FAILED: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_PARTICLE_FAILED,
 );
 
+const ERROR_INVALID_OPTIONS: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::PARTICLE_INVALIDOPTIONS,
+    translation::java::PARTICLE_INVALIDOPTIONS,
+);
+
+/// Vanilla `PositionSourceType.BLOCK` in the `position_source_type` registry.
+const BLOCK_POSITION_SOURCE_ID: i32 = 0;
+
+/// Reads a numeric tag as `f32`, whatever its NBT type.
+fn tag_as_f32(tag: &NbtTag) -> Option<f32> {
+    match tag {
+        NbtTag::Byte(v) => Some(f32::from(*v)),
+        NbtTag::Short(v) => Some(f32::from(*v)),
+        NbtTag::Int(v) => Some(*v as f32),
+        NbtTag::Long(v) => Some(*v as f32),
+        NbtTag::Float(v) => Some(*v),
+        NbtTag::Double(v) => Some(*v as f32),
+        _ => None,
+    }
+}
+
+/// Decodes a vanilla color: a packed int or a list of `[r, g, b(, a)]` floats in `0..=1`.
+/// Returns the packed ARGB value (alpha defaults to opaque).
+fn tag_as_color(tag: &NbtTag) -> Option<i32> {
+    match tag {
+        NbtTag::Int(v) => Some(*v),
+        NbtTag::Long(v) => Some(*v as i32),
+        NbtTag::List(list) => color_from_floats(list.iter().map(tag_as_f32)),
+        NbtTag::IntArray(arr) => color_from_floats(arr.iter().map(|v| Some(*v as f32))),
+        _ => None,
+    }
+}
+
+fn color_from_floats(parts: impl Iterator<Item = Option<f32>>) -> Option<i32> {
+    let parts: Vec<f32> = parts.collect::<Option<Vec<_>>>()?;
+    if parts.len() < 3 {
+        return None;
+    }
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let alpha = parts.get(3).map_or(255, |a| channel(*a));
+    let rgb =
+        (alpha << 24) | (channel(parts[0]) << 16) | (channel(parts[1]) << 8) | channel(parts[2]);
+    Some(rgb as i32)
+}
+
+/// Resolves a vanilla block state (`"minecraft:stone"` or `{Name:..,Properties:{..}}`) to its id.
+fn block_state_id(tag: &NbtTag) -> Option<u16> {
+    let (name, props) = match tag {
+        NbtTag::String(name) => (name.to_string(), None),
+        NbtTag::Compound(c) => (
+            c.get_string("Name")
+                .or_else(|| c.get_string("id"))?
+                .to_string(),
+            c.get_compound("Properties")
+                .or_else(|| c.get_compound("properties")),
+        ),
+        _ => return None,
+    };
+    let name = if name.contains(':') {
+        name
+    } else {
+        format!("minecraft:{name}")
+    };
+    let block = Block::from_name(&name)?;
+    let default = block.default_state.id;
+    let Some(props) = props else {
+        return Some(default.as_u16());
+    };
+    let state = props
+        .child_tags
+        .iter()
+        .try_fold(default, |state, (key, tag)| {
+            let NbtTag::String(value) = tag else {
+                return None;
+            };
+            let property = block.parse_property(key, value).ok()?;
+            block.with_property(state, property)
+        })?;
+    Some(state.as_u16())
+}
+
+/// Builds an item stack from vanilla's `item` option (`"stone"` or `{id:..,count:..}`).
+fn item_stack(tag: &NbtTag) -> Option<ItemStack> {
+    match tag {
+        NbtTag::String(id) => {
+            let mut c = NbtCompound::new();
+            c.put_string("id", id.to_string());
+            c.put_int("count", 1);
+            ItemStack::read_item_stack(&c)
+        }
+        NbtTag::Compound(c) => {
+            let mut c = c.clone();
+            if c.get("count").is_none() {
+                c.put_int("count", 1);
+            }
+            ItemStack::read_item_stack(&c)
+        }
+        _ => None,
+    }
+}
+
+/// Encodes the network data of a particle with options, matching vanilla's stream codecs.
+/// Missing options fall back to vanilla-like defaults so the client never gets a short packet.
+/// Returns `None` if an option without a sensible default is missing.
+fn encode_particle_options(particle: Particle, options: Option<&NbtCompound>) -> Option<Vec<u8>> {
+    let opt = |key: &str| options.and_then(|o| o.get(key));
+    let float = |key: &str, default: f32| opt(key).and_then(tag_as_f32).unwrap_or(default);
+    let mut buf = Vec::new();
+    let result = match particle {
+        Particle::Dust => {
+            let color = opt("color").and_then(tag_as_color).unwrap_or(0x00FF_0000);
+            let scale = opt("scale").and_then(tag_as_f32).unwrap_or(1.0);
+            buf.write_i32_be(color & 0x00FF_FFFF)
+                .and_then(|()| buf.write_f32_be(scale))
+        }
+        Particle::DustColorTransition => {
+            let from = opt("from_color")
+                .and_then(tag_as_color)
+                .unwrap_or(0x00FF_0000);
+            let to = opt("to_color")
+                .and_then(tag_as_color)
+                .unwrap_or(0x00FF_FFFF);
+            let scale = opt("scale").and_then(tag_as_f32).unwrap_or(1.0);
+            buf.write_i32_be(from & 0x00FF_FFFF)
+                .and_then(|()| buf.write_i32_be(to & 0x00FF_FFFF))
+                .and_then(|()| buf.write_f32_be(scale))
+        }
+        Particle::EntityEffect | Particle::TintedLeaves | Particle::Flash => {
+            let color = opt("color").and_then(tag_as_color).unwrap_or(-1);
+            buf.write_i32_be(color)
+        }
+        Particle::Block
+        | Particle::BlockMarker
+        | Particle::FallingDust
+        | Particle::DustPillar
+        | Particle::BlockCrumble => {
+            let id = opt("block_state").and_then(block_state_id).unwrap_or(0);
+            buf.write_var_int(&VarInt(i32::from(id)))
+        }
+        Particle::Item => {
+            let stack = opt("item")
+                .and_then(item_stack)
+                .unwrap_or_else(|| ItemStack::EMPTY.clone());
+            ItemStackSerializer(Cow::Owned(stack)).write(&mut buf)
+        }
+        Particle::Effect | Particle::InstantEffect => {
+            let color = opt("color").and_then(tag_as_color).unwrap_or(-1);
+            buf.write_i32_be(color)
+                .and_then(|()| buf.write_f32_be(float("power", 1.0)))
+        }
+        Particle::DragonBreath => buf.write_f32_be(float("power", 1.0)),
+        Particle::SculkCharge => buf.write_f32_be(float("roll", 0.0)),
+        Particle::CurrentDown => buf.write_f32_be(float("radius", 0.5)),
+        Particle::BubbleColumnUp => buf.write_f32_be(float("pop_chance", 0.0)),
+        Particle::Shriek => buf.write_var_int(&VarInt(float("delay", 0.0) as i32)),
+        Particle::Geyser | Particle::GeyserPlume => {
+            buf.write_i32_be(tag_as_f32(opt("water_blocks")?)? as i32)
+        }
+        Particle::GeyserBase | Particle::GeyserPoof => {
+            let water_blocks = tag_as_f32(opt("water_blocks")?)? as i32;
+            let burst_impulse_base = tag_as_f32(opt("burst_impulse_base")?)?;
+            buf.write_i32_be(water_blocks)
+                .and_then(|()| buf.write_f32_be(burst_impulse_base))
+        }
+        Particle::Vibration => {
+            let NbtTag::Compound(destination) = opt("destination")? else {
+                return None;
+            };
+            // Vanilla rejects entity destinations here.
+            if !matches!(destination.get_string("type")?, "block" | "minecraft:block") {
+                return None;
+            }
+            let [x, y, z] = coordinates(destination.get("pos")?)?.map(|value| value as i32);
+            let arrival = tag_as_f32(opt("arrival_in_ticks")?)? as i32;
+            buf.write_var_int(&VarInt(BLOCK_POSITION_SOURCE_ID))
+                .and_then(|()| buf.write_i64_be(BlockPos::new(x, y, z).as_long()))
+                .and_then(|()| buf.write_var_int(&VarInt(arrival)))
+        }
+        Particle::Trail => {
+            let [x, y, z] = coordinates(opt("target")?)?;
+            let color = tag_as_color(opt("color")?)?;
+            let duration = tag_as_f32(opt("duration")?)? as i32;
+            buf.write_f64_be(x)
+                .and_then(|()| buf.write_f64_be(y))
+                .and_then(|()| buf.write_f64_be(z))
+                .and_then(|()| buf.write_i32_be(color))
+                .and_then(|()| buf.write_var_int(&VarInt(duration)))
+        }
+        _ => Ok(()),
+    };
+    result.ok()?;
+    Some(buf)
+}
+
+/// Reads a list of three numbers, as used for block and vector positions.
+fn coordinates(tag: &NbtTag) -> Option<[f64; 3]> {
+    let values: Vec<f64> = match tag {
+        NbtTag::IntArray(values) => values.iter().map(|value| f64::from(*value)).collect(),
+        NbtTag::List(values) => values
+            .iter()
+            .map(|value| match value {
+                NbtTag::Double(value) => Some(*value),
+                NbtTag::Int(value) => Some(f64::from(*value)),
+                value => tag_as_f32(value).map(f64::from),
+            })
+            .collect::<Option<_>>()?,
+        _ => return None,
+    };
+    values.try_into().ok()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn send_particles(
     source: &CommandSource,
-    particle: Particle,
+    particle: &ParticleWithOptions,
     pos: Vector3<f64>,
     delta: Vector3<f64>,
     speed: f32,
@@ -46,6 +266,12 @@ fn send_particles(
     let players: Vec<Arc<Player>> = viewers.unwrap_or_else(|| world.players.load().to_vec());
 
     let offset = Vector3::new(delta.x as f32, delta.y as f32, delta.z as f32);
+    let data =
+        encode_particle_options(particle.particle, particle.options.as_ref()).ok_or_else(|| {
+            ERROR_INVALID_OPTIONS
+                .create_without_context(TextComponent::text("Missing or malformed required option"))
+        })?;
+    let particle = particle.particle;
     let packet = CParticle::new(
         force,
         false,
@@ -54,7 +280,7 @@ fn send_particles(
         speed,
         count,
         VarInt(i32::from(particle.to_id())),
-        &[],
+        &data,
     );
 
     let max_dist_sq = if force { 512.0 * 512.0 } else { 32.0 * 32.0 };
@@ -105,14 +331,14 @@ struct ParticleExecutor {
 
 impl CommandExecutor for ParticleExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let particle = ParticleArgumentType::get(context, "name")?;
+        let particle = ParticleArgumentType::get_with_options(context, "name")?;
 
         match self.mode {
             ParticleMode::Simple => {
                 let pos = context.source.position;
                 send_particles(
                     &context.source,
-                    particle,
+                    &particle,
                     pos,
                     Vector3::new(0.0, 0.0, 0.0),
                     0.0,
@@ -125,7 +351,7 @@ impl CommandExecutor for ParticleExecutor {
                 let pos = Vec3ArgumentType::get_vector3(context, "pos")?;
                 send_particles(
                     &context.source,
-                    particle,
+                    &particle,
                     pos,
                     Vector3::new(0.0, 0.0, 0.0),
                     0.0,
@@ -147,7 +373,7 @@ impl CommandExecutor for ParticleExecutor {
 
                 send_particles(
                     &context.source,
-                    particle,
+                    &particle,
                     pos,
                     delta,
                     speed,

@@ -563,6 +563,15 @@ impl Mob for PiglinEntity {
         self.set_slot(slot, stack)
     }
 
+    fn get_inventory_slot(&self, slot: usize) -> Option<ItemStack> {
+        let index = slot.checked_sub(Self::INVENTORY_SLOT_OFFSET)?;
+        self.inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(index)
+            .cloned()
+    }
+
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         self.mob_entity.tick_brain(self);
         PiglinAi::update_activity(self);

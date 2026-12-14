@@ -84,6 +84,7 @@ struct LastHurtByMob {
 pub struct LivingEntity {
     /// The underlying entity object, providing basic entity information and functionality.
     pub entity: Entity,
+    pub(crate) waypoint_appearance: std::sync::Mutex<crate::world::waypoint::WaypointAppearance>,
     /// Tracks the remaining time until the entity can regenerate health.
     pub hurt_cooldown: AtomicI32,
     /// Arrows sticking out of the entity, synced so the client renders them.
@@ -521,6 +522,7 @@ impl LivingEntity {
             },
             health: AtomicCell::new(max_health), // Initial health value from attributes
             entity,
+            waypoint_appearance: std::sync::Mutex::default(),
             hurt_cooldown: AtomicI32::new(0),
             arrow_count: AtomicI32::new(0),
             remove_arrow_time: AtomicI32::new(0),
@@ -1481,9 +1483,28 @@ impl LivingEntity {
             .iter_mut()
             .filter_map(|(id, instance)| std::mem::take(instance.updated.get_mut()).then_some(*id))
             .collect();
+        if caller.get_player().is_none()
+            && updated.contains(&Attributes::WAYPOINT_TRANSMIT_RANGE.id)
+        {
+            self.entity.world.load().update_entity_waypoint(caller);
+        }
         if let Some(mob) = caller.get_mob() {
             for attribute in updated {
                 mob.get_mob_entity().on_attribute_updated(attribute);
+            }
+        } else if updated.iter().any(|id| {
+            *id == Attributes::WAYPOINT_TRANSMIT_RANGE.id
+                || *id == Attributes::WAYPOINT_RECEIVE_RANGE.id
+        }) && let Some(player) = caller.get_player()
+        {
+            let world = self.entity.world.load();
+            // hmm, the manager keeps an Arc, and `caller` only hands us a borrow
+            if let Some(player) = world.get_player_by_id(player.entity_id()) {
+                world.with_waypoints(|waypoints, locator_bar| {
+                    for attribute in updated {
+                        waypoints.on_attribute_updated(&player, attribute, locator_bar);
+                    }
+                });
             }
         }
     }
@@ -3176,7 +3197,11 @@ impl LivingEntity {
 
             let has_player_kill = self.last_hurt_by_player_memory_time.load(Relaxed) > 0;
 
+            let last_damage_player = self.get_last_hurt_by_player();
             let params = LootContextParameters {
+                attacking_player: last_damage_player
+                    .as_deref()
+                    .map(|player| player as &dyn EntityBase),
                 killed_by_player: Some(has_player_kill),
                 world: Some(&world),
                 this_entity: Some(dyn_self.as_ref()),
@@ -3357,8 +3382,28 @@ impl LivingEntity {
             }
 
             if show_death_messages && let Some(server) = world.server.upgrade() {
-                for player in server.get_all_players() {
-                    player.send_system_message(&final_death_message);
+                use crate::world::scoreboard::NameTagVisibility;
+
+                let team = dyn_self
+                    .get_player()
+                    .and_then(super::player::Player::get_team);
+                for recipient in server.get_all_players() {
+                    let visible =
+                        team.as_ref()
+                            .is_none_or(|team| match team.death_message_visibility {
+                                NameTagVisibility::Always => true,
+                                NameTagVisibility::Never => false,
+                                NameTagVisibility::HideForOtherTeams => {
+                                    recipient.gameprofile.id != self.entity.entity_uuid
+                                        && team.players.contains(&recipient.gameprofile.name)
+                                }
+                                NameTagVisibility::HideForOwnTeam => {
+                                    !team.players.contains(&recipient.gameprofile.name)
+                                }
+                            });
+                    if visible {
+                        recipient.send_system_message(&final_death_message);
+                    }
                 }
             }
             return;
@@ -3397,19 +3442,23 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
     ) {
         use crate::entity::player::advancement::trigger::AdvancementTrigger;
+        use crate::world::scoreboard::criteria::ObjectiveCriterion;
 
+        let world = self.entity.world.load();
         if let Some(victim_player) = dyn_self.get_player() {
+            world
+                .scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .add_criterion_score(
+                    world.as_ref(),
+                    victim_player,
+                    ObjectiveCriterion::DeathCount,
+                    1,
+                );
             victim_player.increment_custom_stat(CustomStatistic::Deaths, 1);
-            victim_player.set_stat(
-                StatisticCategory::Custom,
-                CustomStatistic::TimeSinceDeath as i32,
-                0,
-            );
-            victim_player.set_stat(
-                StatisticCategory::Custom,
-                CustomStatistic::TimeSinceRest as i32,
-                0,
-            );
+            victim_player.reset_custom_stat(CustomStatistic::TimeSinceDeath);
+            victim_player.reset_custom_stat(CustomStatistic::TimeSinceRest);
             if let Some(killer_entity) = cause.map(EntityBase::get_entity) {
                 victim_player.increment_stat(
                     StatisticCategory::KilledBy,
@@ -3421,8 +3470,14 @@ impl LivingEntity {
 
         // Admit the entire kill before statistic listeners can remove the player.
         if let Some(killer_player) = cause.and_then(|c| c.get_player())
+            && killer_player.gameprofile.id != self.entity.entity_uuid
             && let Some(pending) = killer_player.begin_kill_credit()
         {
+            world
+                .scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .award_kill_criteria(world.as_ref(), killer_player, dyn_self);
             killer_player.increment_stat(
                 StatisticCategory::Killed,
                 self.entity.entity_type.id as i32,
@@ -4213,6 +4268,10 @@ impl LivingEntity {
 
 impl LivingEntity {
     pub fn write_living_nbt(&self, nbt: &mut NbtCompound) {
+        self.waypoint_appearance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .write_nbt(nbt);
         // Avoid persisting a lethal fall distance when the entity is dead to prevent death loops
         if self.dead.load(Relaxed) {
             nbt.put_double("fall_distance", 0.0);
@@ -4347,6 +4406,11 @@ impl LivingEntity {
     }
 
     pub fn read_living_nbt_non_mut(&self, nbt: &NbtCompound) {
+        *self
+            .waypoint_appearance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            crate::world::waypoint::WaypointAppearance::from_nbt(nbt);
         // A dead entity must not restore a lethal fall distance that re-kills it on spawn.
         if self.dead.load(Relaxed) {
             self.entity.fall_distance.store(0.0);

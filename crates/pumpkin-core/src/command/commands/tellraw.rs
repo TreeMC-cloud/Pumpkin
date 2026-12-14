@@ -2,7 +2,7 @@ use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
-use crate::command::argument_types::component::ComponentArgumentType;
+use crate::command::argument_types::component::{ComponentArgumentType, resolve};
 use crate::command::argument_types::entity::EntityArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
@@ -19,6 +19,7 @@ impl CommandExecutor for TellRawExecutor {
         let text = ComponentArgumentType::get(context, "message")?;
 
         for target in &targets {
+            let text = resolve(text.clone(), context.source.as_ref(), Some(target.as_ref()))?;
             target.send_system_message(&text);
         }
 

@@ -110,6 +110,8 @@ impl CommandExecutor for SetBoolExecutor {
                     .clone();
                 level_time.send_time(world);
             }
+        } else if self.0 == GameRule::LocatorBar {
+            crate::world::waypoint::on_locator_bar_changed(context.server());
         }
 
         let value_component = TextComponent::text(arg_value.to_string());

@@ -746,11 +746,12 @@ impl SpearItem {
         if living.health.load() <= 0.0 {
             return false;
         }
-        if user.get_player().is_some()
+        if let Some(attacker) = user.get_player()
             && let Some(other) = target.get_player()
         {
             let config = &server.advanced_config.pvp;
             if !config.enabled
+                || !attacker.can_harm_player(other)
                 || (config.protect_creative && other.gamemode.load() == GameMode::Creative)
             {
                 return false;

@@ -10,7 +10,7 @@ use crate::command::CommandSource;
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use crate::command::argument_types::FromStringReader;
 use crate::command::argument_types::argument_type::{ArgumentType, JavaClientArgumentType};
-use crate::command::argument_types::component::ComponentArgumentType;
+use crate::command::argument_types::component::{ComponentArgumentType, get_resolved};
 use crate::command::argument_types::core::bool::BoolArgumentType;
 use crate::command::argument_types::core::integer::IntegerArgumentType;
 use crate::command::argument_types::entity::EntityArgumentType;
@@ -155,7 +155,7 @@ struct AddExecutor;
 impl CommandExecutor for AddExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let namespace = IdentifierArgumentType::get(context, "id")?.to_string();
-        let text_component = ComponentArgumentType::get(context, "name")?;
+        let text_component = get_resolved(context, "name")?;
         let server = context.source.server();
 
         if server.bossbars.lock().unwrap().has_bossbar(&namespace) {
@@ -438,7 +438,7 @@ impl CommandExecutor for SetExecutor {
                 Ok(max_value)
             }
             CommandValueSet::Name => {
-                let name = ComponentArgumentType::get(context, "name")?;
+                let name = get_resolved(context, "name")?;
                 server
                     .bossbars
                     .lock()

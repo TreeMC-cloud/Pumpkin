@@ -324,6 +324,15 @@ impl Mob for PillagerEntity {
         })
     }
 
+    fn get_inventory_slot(&self, slot: usize) -> Option<ItemStack> {
+        let index = slot.checked_sub(Self::INVENTORY_SLOT_OFFSET)?;
+        self.inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(index)
+            .cloned()
+    }
+
     fn as_patrolling_monster(&self) -> Option<&dyn PatrollingMonster> {
         Some(self)
     }

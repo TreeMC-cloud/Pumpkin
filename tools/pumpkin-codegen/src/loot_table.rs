@@ -63,7 +63,12 @@ fn json_tokens(value: &Value) -> TokenStream {
     }
 }
 
-fn number_tokens(provider: LootNumberProvider) -> TokenStream {
+fn target_tokens(target: LootEntityTarget) -> TokenStream {
+    let name = format_ident!("{target:?}");
+    quote! { LootEntityTarget::#name }
+}
+
+fn number_tokens(provider: &LootNumberProvider) -> TokenStream {
     match provider {
         LootNumberProvider::Constant(value) => quote! { LootNumberProvider::Constant(#value) },
         LootNumberProvider::Uniform { min, max } => {
@@ -72,10 +77,36 @@ fn number_tokens(provider: LootNumberProvider) -> TokenStream {
         LootNumberProvider::Binomial { n, probability } => {
             quote! {LootNumberProvider::Binomial {n: #n, probability: #probability}}
         }
+        LootNumberProvider::Score {
+            target,
+            objective,
+            fallback,
+        } => {
+            use pumpkin_util::loot_table::LootScoreTarget;
+            let target = match target {
+                LootScoreTarget::Context(target) => {
+                    let target = target_tokens(*target);
+                    quote! { pumpkin_util::loot_table::LootScoreTarget::Context(#target) }
+                }
+                LootScoreTarget::Fixed(name) => quote! {
+                    pumpkin_util::loot_table::LootScoreTarget::Fixed(std::borrow::Cow::Borrowed(#name))
+                },
+            };
+            let fallback = fallback.as_ref().map_or_else(
+                || quote! { None },
+                |value| {
+                    let value = number_tokens(value.provider());
+                    quote! { Some(pumpkin_util::loot_table::LootProviderFallback::Static(&#value)) }
+                },
+            );
+            quote! {
+                LootNumberProvider::Score { target: #target, objective: std::borrow::Cow::Borrowed(#objective), fallback: #fallback }
+            }
+        }
     }
 }
 
-fn optional_number_tokens(value: Option<LootNumberProvider>) -> TokenStream {
+fn optional_number_tokens(value: Option<&LootNumberProvider>) -> TokenStream {
     value.map_or_else(
         || quote! {None},
         |value| {
@@ -171,11 +202,7 @@ impl Generator {
                 quote! { LootCondition::DirectAttackerWeaponEnchantment(#tag) }
             }
             DynamicLootCondition::EntityProperties { target, predicate } => {
-                let target = match target {
-                    LootEntityTarget::This => quote! { LootEntityTarget::This },
-                    LootEntityTarget::Attacker => quote! { LootEntityTarget::Attacker },
-                    LootEntityTarget::DirectAttacker => quote! { LootEntityTarget::DirectAttacker },
-                };
+                let target = target_tokens(*target);
                 let predicate = self.predicate(predicate);
                 quote! { LootCondition::EntityProperties { target: #target, predicate: #predicate } }
             }
@@ -214,10 +241,15 @@ impl Generator {
                 let period = period.map_or_else(|| quote! {None}, |p| quote! {Some(#p)});
                 quote! { LootCondition::TimeCheck { value: #v, period: #period } }
             }
+            DynamicLootCondition::EntityScores { target, scores } => {
+                let target = target_tokens(*target);
+                let scores = self.predicate(scores);
+                quote! { LootCondition::EntityScores { target: #target, scores: #scores } }
+            }
             DynamicLootCondition::ValueCheck { value, range } => {
-                let val = number_tokens(*value);
+                let val = number_tokens(value);
                 let r = self.predicate(range);
-                quote! { LootCondition::ValueCheck { value: #val, range: #r } }
+                quote! { LootCondition::ValueCheck { value: &#val, range: #r } }
             }
             DynamicLootCondition::Reference(name) => {
                 quote! { LootCondition::Reference(#name) }
@@ -229,29 +261,33 @@ impl Generator {
         let functions: Vec<_> = functions
             .iter()
             .map(|function| {
-                let kind = match function.kind {
+                let kind = match &function.kind {
                     LootFunctionKind::SetCount { count, add } => {
                         let count = number_tokens(count);
                         quote! { LootFunctionKind::SetCount { count: #count, add: #add } }
+                    }
+                    LootFunctionKind::SetDamage { damage, add } => {
+                        let damage = number_tokens(damage);
+                        quote! { LootFunctionKind::SetDamage { damage: #damage, add: #add } }
                     }
                     LootFunctionKind::EnchantedCountIncrease {count, limit} => {
                         let count = number_tokens(count);
                         quote! {LootFunctionKind::EnchantedCountIncrease {count: #count, limit: #limit}}
                     }
                     LootFunctionKind::LimitCount {min, max} => {
-                        let min = optional_number_tokens(min); let max = optional_number_tokens(max);
+                        let min = optional_number_tokens(min.as_ref()); let max = optional_number_tokens(max.as_ref());
                         quote! {LootFunctionKind::LimitCount {min: #min, max: #max}}
                     }
                     LootFunctionKind::ExplosionDecay => quote! {LootFunctionKind::ExplosionDecay},
                     LootFunctionKind::ApplyBonus(formula) => {
-                        let formula = bonus_tokens(formula);
+                        let formula = bonus_tokens(*formula);
                         quote! { LootFunctionKind::ApplyBonus(#formula) }
                     }
                     LootFunctionKind::FurnaceSmelt => quote! { LootFunctionKind::FurnaceSmelt },
-                    LootFunctionKind::SetStewEffect(ref effects) => {
+                    LootFunctionKind::SetStewEffect(effects) => {
                         let effects = effects.iter().map(|effect| {
                             let name = effect.effect.as_ref();
-                            let duration = number_tokens(effect.duration);
+                            let duration = number_tokens(&effect.duration);
                             quote! { LootStewEffect { effect: std::borrow::Cow::Borrowed(#name), duration: #duration } }
                         });
                         quote! { LootFunctionKind::SetStewEffect(std::borrow::Cow::Borrowed(&[#(#effects),*])) }
@@ -289,8 +325,8 @@ impl Generator {
 
     fn pool(&mut self, pool: &DynamicLootPool) -> TokenStream {
         let entries = self.entries(&pool.entries);
-        let rolls = number_tokens(pool.rolls);
-        let bonus_rolls = number_tokens(pool.bonus_rolls);
+        let rolls = number_tokens(&pool.rolls);
+        let bonus_rolls = number_tokens(&pool.bonus_rolls);
         let condition = self.condition(&pool.condition);
         let functions = self.functions(&pool.functions);
         quote! { LootPool { entries: #entries, rolls: #rolls, bonus_rolls: #bonus_rolls, condition: #condition, functions: #functions } }

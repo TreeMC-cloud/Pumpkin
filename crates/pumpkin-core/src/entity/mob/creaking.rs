@@ -320,6 +320,7 @@ impl CreakingEntity {
             if player.living_entity.entity.is_alive()
                 && player.gamemode.load() != pumpkin_util::GameMode::Creative
                 && player.gamemode.load() != pumpkin_util::GameMode::Spectator
+                && !(self as &dyn EntityBase).is_allied_to(player.as_ref())
             {
                 has_potential_target = true;
                 let is_disguised = Self::is_player_disguised(&player);

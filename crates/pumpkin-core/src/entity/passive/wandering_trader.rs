@@ -617,7 +617,7 @@ impl ScreenHandlerFactory for WanderingTraderEntity {
     }
 
     fn get_display_name(&self) -> TextComponent {
-        TextComponent::translate("entity.minecraft.wandering_trader", [])
+        EntityBase::get_display_name(self)
     }
 }
 

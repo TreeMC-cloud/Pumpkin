@@ -1831,7 +1831,19 @@ impl EntityTracker {
     }
 
     pub fn remove_entity(&self, entity: &dyn EntityBase, world: &World) {
-        let entity_id = entity.get_entity().entity_id;
+        let base = entity.get_entity();
+        let entity_id = base.entity_id;
+        if entity.get_player().is_none() {
+            // Checked under the lock, `/waypoint` may be registering the entity right now.
+            world.with_waypoints(|manager, _| {
+                if base
+                    .waypoint_tracked
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    manager.untrack_waypoint(entity);
+                }
+            });
+        }
         if let Some(player) = entity.get_player() {
             for tracked in
                 self.tracking_snapshot(|tracked| tracked.is_seen_by(&player.gameprofile.id))

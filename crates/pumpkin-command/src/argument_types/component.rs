@@ -5,6 +5,7 @@ use crate::argument_types::argument_type::{ArgumentType, JavaClientArgumentType}
 use crate::context::command_context::CommandContext;
 use crate::errors::command_syntax_error::CommandSyntaxError;
 use crate::errors::error_types::CommandErrorType;
+use crate::snbt::SnbtParser;
 use crate::string_reader::StringReader;
 use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 
@@ -25,6 +26,14 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ComponentArgumentType 
             reader.set_cursor(reader.string().len());
             return Ok(comp);
         }
+
+        let cursor = reader.cursor();
+        if let Ok(tag) = SnbtParser::parse_for_commands(reader)
+            && let Ok(component) = TextComponent::try_from_nbt(&tag)
+        {
+            return Ok(component);
+        }
+        reader.set_cursor(cursor);
 
         let s = reader.read_string()?;
         if let Ok(comp) = serde_json::from_str::<TextComponent>(&s) {

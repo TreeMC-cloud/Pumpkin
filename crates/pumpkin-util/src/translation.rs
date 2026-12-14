@@ -115,7 +115,12 @@ pub fn add_translation_file<P: Into<String>>(namespace: P, file_path: P, locale:
 ///
 /// # Returns
 /// The localized translation. Falls back to `en_us` or the key itself if not found.
+#[must_use]
 pub fn get_translation(key: &str, locale: Locale) -> String {
+    find_translation(key, locale).unwrap_or_else(|| key.to_lowercase())
+}
+
+fn find_translation(key: &str, locale: Locale) -> Option<String> {
     let translations = TRANSLATIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -132,7 +137,13 @@ pub fn get_translation(key: &str, locale: Locale) -> String {
             english.get(bare)
         })
         .cloned()
-        .unwrap_or(key)
+}
+
+/// The translation, or `fallback`, or the key itself, in that order.
+fn translation_or(key: &str, locale: Locale, fallback: Option<&str>) -> String {
+    find_translation(key, locale)
+        .or_else(|| fallback.map(ToOwned::to_owned))
+        .unwrap_or_else(|| key.to_lowercase())
 }
 
 /// What a `%` in a translation string introduces.
@@ -263,8 +274,9 @@ pub fn translation_to_pretty<P: Into<Cow<'static, str>>>(
     namespaced_key: P,
     locale: Locale,
     with: Vec<TextComponentBase>,
+    fallback: Option<&str>,
 ) -> String {
-    let translation = get_translation(&namespaced_key.into(), locale);
+    let translation = translation_or(&namespaced_key.into(), locale, fallback);
     if with.is_empty() || !translation.contains('%') {
         return translation;
     }
@@ -300,7 +312,17 @@ pub fn get_translation_text<P: Into<Cow<'static, str>>>(
     locale: Locale,
     with: Vec<TextComponentBase>,
 ) -> String {
-    let translation = get_translation(&namespaced_key.into(), locale);
+    translation_text_or(namespaced_key, locale, with, None)
+}
+
+/// Like [`get_translation_text`], but uses `fallback` when the key has no translation.
+pub fn translation_text_or<P: Into<Cow<'static, str>>>(
+    namespaced_key: P,
+    locale: Locale,
+    with: Vec<TextComponentBase>,
+    fallback: Option<&str>,
+) -> String {
+    let translation = translation_or(&namespaced_key.into(), locale, fallback);
     if with.is_empty() || !translation.contains('%') {
         return translation;
     }
@@ -804,6 +826,7 @@ mod tests {
             translate: "commands.scoreboard.players.get.success".into(),
             bedrock_translate: Some("commands.scoreboard.players.get.success".into()),
             with: vec![arg("7")],
+            fallback: None,
         });
         assert_eq!(message.0.to_bedrock_legacy(Locale::EnUs), "7");
     }

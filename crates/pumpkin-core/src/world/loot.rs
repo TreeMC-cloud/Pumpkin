@@ -6,6 +6,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::{CookingRecipeKind, get_cooking_recipe_with_ingredient};
 use pumpkin_data::tag::Taggable;
+use pumpkin_util::loot_table::LootScoreTarget;
 pub use pumpkin_util::loot_table::{
     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
     DynamicLootPool, DynamicLootTable, LootBonusFormula, LootCondition, LootEntityTarget,
@@ -26,6 +27,9 @@ pub struct LootContextParameters<'a> {
     pub luck: f32,
     pub this_entity: Option<&'a dyn EntityBase>,
     pub killer_entity: Option<&'a dyn EntityBase>,
+    pub attacking_player: Option<&'a dyn EntityBase>,
+    pub target_entity: Option<&'a dyn EntityBase>,
+    pub interacting_entity: Option<&'a dyn EntityBase>,
     pub direct_killer_entity: Option<&'a dyn EntityBase>,
     pub position: Option<pumpkin_util::math::vector3::Vector3<f64>>,
     pub world_time: u64,
@@ -38,6 +42,85 @@ pub struct LootContextParameters<'a> {
     pub is_on_fire: Option<bool>,
     pub direct_attacker_weapon: Option<ItemStack>,
     pub enchantment_level: Option<i32>,
+}
+
+impl<'a> LootContextParameters<'a> {
+    fn entity(&self, target: LootEntityTarget) -> Option<&'a dyn EntityBase> {
+        match target {
+            LootEntityTarget::This => self.this_entity,
+            LootEntityTarget::Attacker => self.killer_entity,
+            LootEntityTarget::DirectAttacker => self.direct_killer_entity,
+            LootEntityTarget::AttackingPlayer => self.attacking_player,
+            LootEntityTarget::TargetEntity => self.target_entity,
+            LootEntityTarget::InteractingEntity => self.interacting_entity,
+        }
+    }
+
+    fn score(&self, holder: &str, objective: &str) -> Option<i32> {
+        self.world?
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_score_value(holder, objective)
+    }
+}
+
+fn loot_score(
+    target: &LootScoreTarget,
+    objective: &str,
+    params: &LootContextParameters<'_>,
+) -> Option<i32> {
+    match target {
+        LootScoreTarget::Fixed(name) => params.score(name, objective),
+        LootScoreTarget::Context(target) => {
+            let entity = params.entity(*target)?;
+            params.score(&entity.get_scoreboard_name(), objective)
+        }
+    }
+}
+
+/// Applies the functions of an item modifier to `stack`.
+pub fn apply_item_modifier(
+    stack: &mut ItemStack,
+    functions: &[DynamicLootFunction],
+    params: &LootContextParameters<'_>,
+) {
+    generation::modify(stack, functions, rand::random(), params);
+}
+
+fn loot_number_int(
+    provider: &LootNumberProvider,
+    params: &LootContextParameters<'_>,
+    rng: &mut Xoroshiro,
+) -> i32 {
+    match provider {
+        LootNumberProvider::Constant(value) => *value as i32,
+        LootNumberProvider::Uniform { min, max } => {
+            let (min, max) = (*min as i32, *max as i32);
+            if max <= min {
+                min
+            } else {
+                let width = max.wrapping_sub(min).wrapping_add(1);
+                if width > 0 {
+                    min + rng.next_bounded_i32(width)
+                } else {
+                    min
+                }
+            }
+        }
+        LootNumberProvider::Binomial { n, probability } => {
+            (0..*n).filter(|_| rng.next_f32() < *probability).count() as i32
+        }
+        LootNumberProvider::Score {
+            target,
+            objective,
+            fallback,
+        } => loot_score(target, objective, params).unwrap_or_else(|| {
+            fallback
+                .as_ref()
+                .map_or(0, |value| loot_number_int(value.provider(), params, rng))
+        }),
+    }
 }
 
 fn enchantment_level_chance(
@@ -155,6 +238,9 @@ fn check_dynamic_condition(
             raining,
             thundering,
         } => weather_matches(params, *raining, *thundering),
+        DynamicLootCondition::EntityScores { target, scores } => {
+            predicates::matches_scores(*target, scores, params, rng)
+        }
         DynamicLootCondition::EntityProperties { target, predicate } => {
             predicates::matches_entity(*target, predicate, params)
         }
@@ -226,10 +312,10 @@ fn check_dynamic_condition(
             predicates::matches_damage_source(predicate, params)
         }
         DynamicLootCondition::TimeCheck { value, period } => {
-            predicates::matches_time(value, *period, params)
+            predicates::matches_time(value, *period, params, rng)
         }
         DynamicLootCondition::ValueCheck { value, range } => {
-            predicates::matches_value(*value, range, params, rng)
+            predicates::matches_value(value, range, params, rng)
         }
         DynamicLootCondition::Reference(name) => evaluate_predicate(name, params),
     }
@@ -254,6 +340,9 @@ fn check_condition(
             raining,
             thundering,
         } => weather_matches(params, raining, thundering),
+        LootCondition::EntityScores { target, scores } => {
+            predicates::matches_scores(target, scores, params, rng)
+        }
         LootCondition::EntityProperties { target, predicate } => {
             predicates::matches_entity(target, predicate, params)
         }
@@ -325,7 +414,7 @@ fn check_condition(
             predicates::matches_damage_source(predicate, params)
         }
         LootCondition::TimeCheck { value, period } => {
-            predicates::matches_time(value, period, params)
+            predicates::matches_time(value, period, params, rng)
         }
         LootCondition::ValueCheck { value, range } => {
             predicates::matches_value(value, range, params, rng)

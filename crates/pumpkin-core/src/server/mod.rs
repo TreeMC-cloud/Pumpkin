@@ -134,6 +134,7 @@ pub struct Server {
     pub bossbars: std::sync::Mutex<CustomBossbars>,
     /// The scoreboard of the whole server. Every world holds this one.
     pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    pub(crate) scoreboard_has_statistic_objectives: Arc<AtomicBool>,
     /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
@@ -354,6 +355,14 @@ impl Server {
                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
         );
 
+        let mut scoreboard = Scoreboard::load(&world_path)
+            .unwrap_or_else(|error| {
+                warn!("Failed to load scoreboard: {error}");
+                Scoreboard::default()
+            })
+            .track_displayed_objectives();
+        let scoreboard_has_statistic_objectives = scoreboard.track_statistic_objectives();
+
         let server = Self {
             basic_config,
             advanced_config,
@@ -379,7 +388,8 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
-            scoreboard: Arc::default(),
+            scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
+            scoreboard_has_statistic_objectives,
             players: ArcSwap::default(),
             map_manager: MapManager::new(),
             defaultgamemode,
@@ -796,6 +806,12 @@ impl Server {
             world.save().await;
         }
 
+        let overworld = self.get_world_from_dimension(&Dimension::OVERWORLD);
+        tokio::task::spawn_blocking(move || overworld.save_scoreboard())
+            .await
+            .map_err(|error| format!("Scoreboard save task failed: {error}"))?
+            .map_err(|error| format!("Failed to save scoreboard: {error}"))?;
+
         self.management_hub.broadcast_server_saved();
 
         Ok(())
@@ -1091,11 +1107,6 @@ impl Server {
         );
         self.management_hub.broadcast_player_left(&player_dto);
 
-        player.increment_stat(
-            pumpkin_data::statistic::StatisticCategory::Custom,
-            pumpkin_data::statistic::CustomStatistic::LeaveGame as i32,
-            1,
-        );
         // TODO: Config if we want decrease online
         self.listing
             .lock()
@@ -1136,6 +1147,15 @@ impl Server {
             return;
         }
 
+        let color = shared
+            .get_entity_team(&player.gameprofile.name)
+            .and_then(|team| team.color);
+        if player.living_entity.entity.waypoint_team_color.swap(color) != color {
+            // The player may already be tracked, with the color it had before.
+            player.world().with_waypoints(|waypoints, enabled| {
+                waypoints.remake_connections(player.as_ref(), enabled);
+            });
+        }
         match (player.client.as_ref(), custom.as_ref()) {
             (ClientPlatform::Java(_), Some(CustomScoreboard::Java(board))) => {
                 board.send_to_player(player);

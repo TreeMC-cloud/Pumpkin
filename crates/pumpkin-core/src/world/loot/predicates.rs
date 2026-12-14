@@ -11,9 +11,8 @@ use pumpkin_data::{
     item_stack::ItemStack,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_util::loot_table::LootNumberProvider;
+use pumpkin_util::loot_table::{LootNumberProvider, parser::flag};
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_util::random::RandomImpl;
 use serde_json::Value;
 
 use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, World, Xoroshiro};
@@ -23,12 +22,9 @@ pub(super) fn matches_entity(
     predicate: &Value,
     params: &LootContextParameters<'_>,
 ) -> bool {
-    let entity = match target {
-        LootEntityTarget::This => params.this_entity,
-        LootEntityTarget::Attacker => params.killer_entity,
-        LootEntityTarget::DirectAttacker => params.direct_killer_entity,
-    };
-    entity.is_some_and(|entity| entity_matches(entity, predicate, params))
+    params
+        .entity(target)
+        .is_some_and(|entity| entity_matches(entity, predicate, params))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -95,11 +91,11 @@ fn entity_matches(
                 })
             }
             "flags" => expected.as_object().is_some_and(|flags| {
-                flags.iter().all(|(flag, expected_val)| {
-                    let Some(expected_val) = expected_val.as_bool() else {
+                flags.iter().all(|(name, expected_val)| {
+                    let Some(expected_val) = flag(expected_val) else {
                         return false;
                     };
-                    let actual = match flag.strip_prefix("minecraft:").unwrap_or(flag) {
+                    let actual = match name.strip_prefix("minecraft:").unwrap_or(name) {
                         "is_on_fire" => params.is_on_fire.unwrap_or_else(|| entity.is_on_fire()),
                         "is_sneaking" => entity.get_entity().sneaking.load(Ordering::Relaxed),
                         "is_sprinting" => entity.get_entity().sprinting.load(Ordering::Relaxed),
@@ -251,25 +247,22 @@ fn match_type_specific(
         }),
         "sheep" => obj
             .get("sheared")
-            .and_then(Value::as_bool)
+            .and_then(flag)
             .is_none_or(|sheared_exp| get_sheep_sheared(entity).is_some_and(|s| s == sheared_exp)),
         "raider" => {
             let captain_ok = obj
                 .get("is_captain")
-                .and_then(Value::as_bool)
+                .and_then(flag)
                 .is_none_or(|exp| get_raider_is_captain(entity).is_some_and(|cap| cap == exp));
             let raid_ok = obj
                 .get("has_raid")
-                .and_then(Value::as_bool)
+                .and_then(flag)
                 .is_none_or(|exp| get_raider_has_raid(entity).is_some_and(|raid| raid == exp));
             captain_ok && raid_ok
         }
-        "fishing_hook" => obj
-            .get("in_open_water")
-            .and_then(Value::as_bool)
-            .is_none_or(|exp| {
-                get_fishing_hook_in_open_water(entity, params.world).is_some_and(|open| open == exp)
-            }),
+        "fishing_hook" => obj.get("in_open_water").and_then(flag).is_none_or(|exp| {
+            get_fishing_hook_in_open_water(entity, params.world).is_some_and(|open| open == exp)
+        }),
         "player" => {
             let Some(player) = entity.get_player() else {
                 return false;
@@ -821,9 +814,7 @@ pub(super) fn matches_location(
                 if !loaded {
                     return false;
                 }
-                expected
-                    .as_bool()
-                    .is_some_and(|exp| world.can_see_sky(&position) == exp)
+                flag(expected).is_some_and(|exp| world.can_see_sky(&position) == exp)
             }
             "smokey" => {
                 if !loaded {
@@ -838,7 +829,7 @@ pub(super) fn matches_location(
                         && block.get_property(state.id, pumpkin_data::PropertyKey::Lit)
                             == Some(pumpkin_data::Property::Lit(true))
                 });
-                expected.as_bool().is_some_and(|exp| is_smokey == exp)
+                flag(expected).is_some_and(|exp| is_smokey == exp)
             }
             "dimension" => expected.as_str().is_some_and(|name| {
                 let dim_name = &world.dimension.minecraft_name;
@@ -863,39 +854,39 @@ pub(super) fn matches_damage_source(predicate: &Value, params: &LootContextParam
                     let Some(name) = tag.get("id").and_then(Value::as_str) else {
                         return false;
                     };
-                    let exp = tag.get("expected").and_then(Value::as_bool).unwrap_or(true);
+                    let exp = tag.get("expected").and_then(flag).unwrap_or(true);
                     let clean_tag = name.trim_start_matches('#');
                     params
                         .damage_type
                         .is_some_and(|dt| dt.is_tagged_with(clean_tag) == Some(exp))
                 })
             }),
-            "is_projectile" => expected.as_bool().is_some_and(|exp| {
+            "is_projectile" => flag(expected).is_some_and(|exp| {
                 params
                     .damage_type
                     .is_some_and(|dt| dt.is_tagged_with("minecraft:is_projectile") == Some(exp))
             }),
-            "is_explosion" => expected.as_bool().is_some_and(|exp| {
+            "is_explosion" => flag(expected).is_some_and(|exp| {
                 params
                     .damage_type
                     .is_some_and(|dt| dt.is_tagged_with("minecraft:is_explosion") == Some(exp))
             }),
-            "is_fire" => expected.as_bool().is_some_and(|exp| {
+            "is_fire" => flag(expected).is_some_and(|exp| {
                 params
                     .damage_type
                     .is_some_and(|dt| dt.is_tagged_with("minecraft:is_fire") == Some(exp))
             }),
-            "is_lightning" => expected.as_bool().is_some_and(|exp| {
+            "is_lightning" => flag(expected).is_some_and(|exp| {
                 params
                     .damage_type
                     .is_some_and(|dt| dt.is_tagged_with("minecraft:is_lightning") == Some(exp))
             }),
-            "is_fall" => expected.as_bool().is_some_and(|exp| {
+            "is_fall" => flag(expected).is_some_and(|exp| {
                 params
                     .damage_type
                     .is_some_and(|dt| dt.is_tagged_with("minecraft:is_fall") == Some(exp))
             }),
-            "is_direct" => expected.as_bool().is_some_and(|exp| {
+            "is_direct" => flag(expected).is_some_and(|exp| {
                 let is_direct = match (params.direct_killer_entity, params.killer_entity) {
                     (Some(direct), Some(killer)) => {
                         direct.get_entity().entity_id == killer.get_entity().entity_id
@@ -914,34 +905,99 @@ pub(super) fn matches_time(
     value: &Value,
     period: Option<u64>,
     params: &LootContextParameters<'_>,
+    rng: &mut Xoroshiro,
 ) -> bool {
     let time = params.world_time;
     let effective_time = match period {
         Some(p) if p > 0 => time % p,
         _ => time,
     };
-    integer_matches(effective_time as i32, value)
+    provider_range_matches(effective_time as i32, value, params, rng)
+}
+
+pub(super) fn matches_scores(
+    target: LootEntityTarget,
+    scores: &Value,
+    params: &LootContextParameters<'_>,
+    rng: &mut Xoroshiro,
+) -> bool {
+    let Some(entity) = params.entity(target) else {
+        return false;
+    };
+    let name = entity.get_scoreboard_name();
+    scores.as_object().is_some_and(|scores| {
+        scores.iter().all(|(objective, range)| {
+            params
+                .score(&name, objective)
+                .is_some_and(|score| provider_range_matches(score, range, params, rng))
+        })
+    })
 }
 
 pub(super) fn matches_value(
-    value: LootNumberProvider,
+    value: &LootNumberProvider,
     range: &Value,
-    _params: &LootContextParameters<'_>,
+    params: &LootContextParameters<'_>,
     rng: &mut Xoroshiro,
 ) -> bool {
-    let num = match value {
-        LootNumberProvider::Constant(c) => c as f32,
-        LootNumberProvider::Uniform { min, max } => {
-            let (min, max) = (min as f32, max as f32);
-            if min >= max {
-                min
-            } else {
-                min + rng.next_f32() * (max - min)
-            }
-        }
-        LootNumberProvider::Binomial { n, probability } => {
-            (0..n).filter(|_| rng.next_f32() < probability).count() as f32
+    provider_range_matches(
+        super::loot_number_int(value, params, rng),
+        range,
+        params,
+        rng,
+    )
+}
+
+fn provider_range_matches(
+    actual: i32,
+    range: &Value,
+    params: &LootContextParameters<'_>,
+    rng: &mut Xoroshiro,
+) -> bool {
+    let mut evaluate = |value: &Value| provider_bound(value, params, rng, 0);
+    if let Some(bounds) = range.as_object()
+        && !bounds.contains_key("type")
+    {
+        return bounds
+            .get("min")
+            .is_none_or(|min| evaluate(min).is_some_and(|min| actual >= min))
+            && bounds
+                .get("max")
+                .is_none_or(|max| evaluate(max).is_some_and(|max| actual <= max));
+    }
+    evaluate(range) == Some(actual)
+}
+
+fn provider_bound(
+    value: &Value,
+    params: &LootContextParameters<'_>,
+    rng: &mut Xoroshiro,
+    depth: usize,
+) -> Option<i32> {
+    const MAX_PROVIDER_DEPTH: usize = 32;
+    if depth >= MAX_PROVIDER_DEPTH {
+        return None;
+    }
+    if let Some(id) = value.as_str() {
+        let id = pumpkin_util::identifier::Identifier::parse(id).ok()?;
+        let server = params.world?.server.upgrade()?;
+        let provider = server
+            .datapack_manager
+            .get_context_int_provider(&id.to_string())?;
+        let value = pumpkin_world::world_info::data_files::nbt_tag_to_json(&provider);
+        return provider_bound(&value, params, rng, depth + 1);
+    }
+    let provider = if let Some(provider) = pumpkin_util::loot_table::parser::provider(value) {
+        provider
+    } else {
+        let kind = value.get("type")?.as_str()?;
+        match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+            "uniform" => LootNumberProvider::Uniform {
+                min: f64::from(provider_bound(value.get("min")?, params, rng, depth + 1)?),
+                max: f64::from(provider_bound(value.get("max")?, params, rng, depth + 1)?),
+            },
+            _ => return None,
         }
     };
-    float_matches(f64::from(num), range)
+    Some(super::loot_number_int(&provider, params, rng))
 }

@@ -64,8 +64,12 @@ pub enum LootCondition {
         value: &'static std::sync::LazyLock<serde_json::Value>,
         period: Option<u64>,
     },
+    EntityScores {
+        target: LootEntityTarget,
+        scores: &'static std::sync::LazyLock<serde_json::Value>,
+    },
     ValueCheck {
-        value: LootNumberProvider,
+        value: &'static LootNumberProvider,
         range: &'static std::sync::LazyLock<serde_json::Value>,
     },
     Reference(&'static str),
@@ -76,6 +80,9 @@ pub enum LootEntityTarget {
     This,
     Attacker,
     DirectAttacker,
+    AttackingPlayer,
+    TargetEntity,
+    InteractingEntity,
 }
 
 /// Bonus count formulas when tools have fortune or looting enchantments.
@@ -86,11 +93,44 @@ pub enum LootBonusFormula {
     BinomialWithBonusCount { extra: i32, probability: f32 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LootNumberProvider {
     Constant(f64),
-    Uniform { min: f64, max: f64 },
-    Binomial { n: i32, probability: f32 },
+    Uniform {
+        min: f64,
+        max: f64,
+    },
+    Binomial {
+        n: i32,
+        probability: f32,
+    },
+    Score {
+        target: LootScoreTarget,
+        objective: Cow<'static, str>,
+        fallback: Option<LootProviderFallback>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LootProviderFallback {
+    Static(&'static LootNumberProvider),
+    Dynamic(Box<LootNumberProvider>),
+}
+
+impl LootProviderFallback {
+    #[must_use]
+    pub const fn provider(&self) -> &LootNumberProvider {
+        match self {
+            Self::Static(provider) => provider,
+            Self::Dynamic(provider) => provider,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LootScoreTarget {
+    Context(LootEntityTarget),
+    Fixed(Cow<'static, str>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +143,10 @@ pub struct LootStewEffect {
 pub enum LootFunctionKind {
     SetCount {
         count: LootNumberProvider,
+        add: bool,
+    },
+    SetDamage {
+        damage: LootNumberProvider,
         add: bool,
     },
     EnchantedCountIncrease {
@@ -149,7 +193,7 @@ pub struct LootEntry {
     pub functions: &'static [LootFunction],
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct LootPool {
     pub entries: &'static [LootEntry],
     pub rolls: LootNumberProvider,
@@ -228,6 +272,10 @@ pub enum DynamicLootCondition {
     TimeCheck {
         value: serde_json::Value,
         period: Option<u64>,
+    },
+    EntityScores {
+        target: LootEntityTarget,
+        scores: serde_json::Value,
     },
     ValueCheck {
         value: LootNumberProvider,
@@ -320,8 +368,12 @@ impl From<LootCondition> for DynamicLootCondition {
                 value: (**value).clone(),
                 period,
             },
+            LootCondition::EntityScores { target, scores } => Self::EntityScores {
+                target,
+                scores: (**scores).clone(),
+            },
             LootCondition::ValueCheck { value, range } => Self::ValueCheck {
-                value,
+                value: value.clone(),
                 range: (**range).clone(),
             },
             LootCondition::Reference(name) => Self::Reference(name.to_string()),
@@ -448,7 +500,7 @@ impl From<&LootTable> for DynamicLootTable {
             pools: table
                 .pools
                 .iter()
-                .copied()
+                .cloned()
                 .map(DynamicLootPool::from)
                 .collect(),
             functions: table

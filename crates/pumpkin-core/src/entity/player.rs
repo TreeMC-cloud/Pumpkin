@@ -20,7 +20,7 @@ use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_t
 use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
-use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
+use crate::world::scoreboard::{BedrockScoreboard, Scoreboard, criteria::ObjectiveCriterion};
 use advancement::PlayerAdvancement;
 use arc_swap::ArcSwap;
 use crossbeam::atomic::AtomicCell;
@@ -681,6 +681,16 @@ impl PendingTransfer {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct ScoreboardPlayerValues {
+    health_and_absorption: f32,
+    food: u8,
+    air: i32,
+    armor: i32,
+    experience: i32,
+    level: i32,
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -735,6 +745,7 @@ pub struct Player {
     pub abilities: std::sync::Mutex<Abilities>,
     /// Player statistics
     pub stats: std::sync::Mutex<statistics::Statistics>,
+    scoreboard_values: AtomicCell<Option<ScoreboardPlayerValues>>,
     /// The current stage of block destruction of the block the player is breaking.
     pub current_block_destroy_stage: AtomicI32,
     /// The per-tick block destruction progress last sent to Bedrock clients.
@@ -795,6 +806,7 @@ pub struct Player {
     pub experience_progress: AtomicCell<f32>,
     /// The player's total experience points.
     pub experience_points: AtomicI32,
+    experience_total: AtomicI32,
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
@@ -1098,6 +1110,7 @@ impl Player {
             delayed_tick_start: AtomicI32::new(0),
             abilities: std::sync::Mutex::new(abilities),
             stats: std::sync::Mutex::new(statistics::Statistics::default()),
+            scoreboard_values: AtomicCell::new(None),
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
             camera_target_id: AtomicCell::new(None),
@@ -1144,6 +1157,7 @@ impl Player {
             experience_level: AtomicI32::new(0),
             experience_progress: AtomicCell::new(0.0),
             experience_points: AtomicI32::new(0),
+            experience_total: AtomicI32::new(0),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
@@ -1683,10 +1697,10 @@ impl Player {
                 .remove_passenger_on_disconnect(self.entity_id());
         }
 
-        self.stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
+        self.record_stat_increments(
+            StatisticCategory::Custom,
+            std::iter::once((statistics::CustomStatistic::LeaveGame as i32, 1)),
+        );
         let world = self.world();
         world.remove_player(self, true).await;
 
@@ -2844,11 +2858,7 @@ impl Player {
         self.sleeping_since.store(Some(0));
         self.sleeping_bed_pos.store(Some(bed_head_pos));
         self.sync_sleep_position();
-        self.set_stat(
-            statistics::StatisticCategory::Custom,
-            statistics::CustomStatistic::TimeSinceRest as i32,
-            0,
-        );
+        self.reset_custom_stat(statistics::CustomStatistic::TimeSinceRest);
     }
 
     pub fn get_off_ground_speed(&self) -> f64 {
@@ -3021,11 +3031,7 @@ impl Player {
             None::<BlockPos>,
         );
 
-        self.set_stat(
-            statistics::StatisticCategory::Custom,
-            statistics::CustomStatistic::TimeSinceRest as i32,
-            0,
-        );
+        self.reset_custom_stat(statistics::CustomStatistic::TimeSinceRest);
 
         self.sleeping_since.store(Some(Self::FULL_SLEEP_TICKS));
         self.sleeping_bed_pos.store(None);
@@ -3603,6 +3609,8 @@ impl Player {
     /// Inbound packets go first, for all players, so every tick sees this tick's moves.
     #[expect(clippy::too_many_lines)]
     pub fn tick<'a>(&'a self, server: &'a Server) {
+        use statistics::CustomStatistic;
+
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
@@ -3754,26 +3762,25 @@ impl Player {
             }
         }
 
-        // Statistics updates
-        {
-            let mut stats = self
-                .stats
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            stats.increment_custom(statistics::CustomStatistic::PlayTime, 1);
-            stats.increment_custom(statistics::CustomStatistic::TotalWorldTime, 1);
-            if !self.living_entity.dead.load(Ordering::Relaxed)
-                && self.living_entity.health.load() > 0.0
-            {
-                stats.increment_custom(statistics::CustomStatistic::TimeSinceDeath, 1);
-            }
-            if !self.is_sleeping() {
-                stats.increment_custom(statistics::CustomStatistic::TimeSinceRest, 1);
-            }
-            if self.living_entity.entity.sneaking.load(Ordering::Relaxed) {
-                stats.increment_custom(statistics::CustomStatistic::SneakTime, 1);
-            }
-        }
+        let ticking_stats = [
+            (CustomStatistic::PlayTime, true),
+            (CustomStatistic::TotalWorldTime, true),
+            (
+                CustomStatistic::TimeSinceDeath,
+                !self.living_entity.is_dead_or_dying(),
+            ),
+            (CustomStatistic::TimeSinceRest, !self.is_sleeping()),
+            (
+                CustomStatistic::SneakTime,
+                self.living_entity.entity.sneaking.load(Ordering::Relaxed),
+            ),
+        ];
+        self.record_stat_increments(
+            StatisticCategory::Custom,
+            ticking_stats
+                .into_iter()
+                .filter_map(|(stat, active)| active.then_some((stat as i32, 1))),
+        );
 
         if let Ok(mut xp) = self.experience_pick_up_delay.try_lock()
             && *xp > 0
@@ -3979,6 +3986,8 @@ impl Player {
         }
         self.last_attacked_ticks.fetch_add(1, Ordering::Relaxed);
 
+        // Before the living tick, so its attribute refresh picks the change up this tick
+        self.update_waypoint_crouch_modifier();
         self.living_entity.tick(self, server);
 
         self.breath_manager.tick(self);
@@ -4026,6 +4035,7 @@ impl Player {
         // experience handling
         self.tick_experience();
         self.tick_health();
+        self.tick_scoreboard_criteria();
         self.tick_raid_omen();
         self.tick_maps(server);
 
@@ -4185,10 +4195,10 @@ impl Player {
     }
 
     pub fn jump(&self) {
-        self.stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .increment_custom(statistics::CustomStatistic::Jump, 1);
+        self.record_stat_increments(
+            StatisticCategory::Custom,
+            std::iter::once((statistics::CustomStatistic::Jump as i32, 1)),
+        );
         if self.living_entity.entity.is_sprinting() {
             self.add_exhaustion(0.2);
         } else {
@@ -4724,11 +4734,62 @@ impl Player {
         } else {
             amount
         };
-        // A one-time increment can arrive during this player's tick in another world.
-        self.stats
+        self.record_stat_increments(category, std::iter::once((stat, final_amount)));
+    }
+
+    fn record_stat_increments(
+        &self,
+        category: StatisticCategory,
+        increments: impl Iterator<Item = (i32, i32)> + Clone,
+    ) {
+        let world = self.world();
+        let track_scores = world.server.upgrade().is_none_or(|server| {
+            server
+                .scoreboard_has_statistic_objectives
+                .load(Ordering::Acquire)
+        });
+        // Serialize stat awards and resets from different dimensions in the same order.
+        let scoreboard = track_scores.then(|| {
+            world
+                .scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        {
+            let mut stats = self
+                .stats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (stat, amount) in increments.clone() {
+                stats.increment(category, stat, amount);
+            }
+        }
+        let Some(mut scoreboard) = scoreboard else {
+            return;
+        };
+        for (stat, amount) in increments {
+            scoreboard.add_criterion_score(
+                &world,
+                self,
+                ObjectiveCriterion::Statistic(category, stat),
+                amount,
+            );
+        }
+    }
+
+    pub(crate) fn reset_custom_stat(&self, stat: statistics::CustomStatistic) {
+        let world = self.world();
+        let mut scoreboard = world
+            .scoreboard
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .increment(category, stat, final_amount);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.set_custom_stat(stat, 0);
+        scoreboard.set_criterion_score(
+            &world,
+            self,
+            ObjectiveCriterion::Statistic(StatisticCategory::Custom, stat as i32),
+            0,
+        );
     }
 
     pub fn set_stat(&self, category: statistics::StatisticCategory, stat: i32, value: i32) {
@@ -6084,6 +6145,11 @@ impl Player {
         if !self.has_client_loaded() {
             return false;
         }
+        if let Some(attacker) = cause.and_then(EntityBase::get_player)
+            && !attacker.can_harm_player(self)
+        {
+            return false;
+        }
         if self
             .abilities
             .lock()
@@ -6126,6 +6192,13 @@ impl Player {
         }
         self.living_entity
             .damage_with_context(caller, amount, damage_type, position, source, cause)
+    }
+
+    /// Whether the `pvp` game rule and the teams of both players allow damage.
+    #[must_use]
+    pub fn can_harm_player(&self, target: &Self) -> bool {
+        self.world().level_info.load().game_rules.pvp
+            && (self as &dyn EntityBase).do_teams_allow_damage(target)
     }
 
     pub fn damage_generic(&self, amount: f32) -> bool {
@@ -6222,6 +6295,72 @@ impl Player {
             self.last_food_saturation
                 .store(saturation == 0.0, Ordering::Relaxed);
             self.send_health();
+        }
+    }
+
+    fn tick_scoreboard_criteria(&self) {
+        let current = ScoreboardPlayerValues {
+            health_and_absorption: self.living_entity.health.load()
+                + self.living_entity.get_absorption(),
+            food: self.hunger_manager.level.load(),
+            air: self.breath_manager.air_supply.load(Ordering::Relaxed),
+            armor: self
+                .living_entity
+                .get_attribute_value(&Attributes::ARMOR)
+                .floor() as i32,
+            experience: self.experience_total.load(Ordering::Relaxed),
+            level: self.get_experience_level(),
+        };
+        let previous = self.scoreboard_values.swap(Some(current));
+        if previous == Some(current) {
+            return;
+        }
+        let world = self.world();
+        let mut board = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut update = |criterion, value, changed| {
+            if changed {
+                board.set_criterion_score(&world, self, criterion, value);
+            }
+        };
+        update(
+            ObjectiveCriterion::Health,
+            current.health_and_absorption.ceil() as i32,
+            previous.is_none_or(|old| old.health_and_absorption != current.health_and_absorption),
+        );
+        update(
+            ObjectiveCriterion::Food,
+            i32::from(current.food),
+            previous.is_none_or(|old| old.food != current.food),
+        );
+        update(
+            ObjectiveCriterion::Air,
+            current.air,
+            previous.is_none_or(|old| old.air != current.air),
+        );
+        update(
+            ObjectiveCriterion::Armor,
+            current.armor,
+            previous.is_none_or(|old| old.armor != current.armor),
+        );
+        update(
+            ObjectiveCriterion::Experience,
+            (current.experience as f32).ceil() as i32,
+            previous.is_none_or(|old| old.experience != current.experience),
+        );
+        update(
+            ObjectiveCriterion::Level,
+            (current.level as f32).ceil() as i32,
+            previous.is_none_or(|old| old.level != current.level),
+        );
+    }
+
+    pub(crate) fn reset_scoreboard_values_on_respawn(&self, keep_experience: bool) {
+        self.scoreboard_values.store(None);
+        if !keep_experience {
+            self.experience_total.store(0, Ordering::Relaxed);
         }
     }
 
@@ -6850,6 +6989,43 @@ impl Player {
         );
     }
 
+    /// Vanilla `WAYPOINT_TRANSMIT_RANGE_CROUCH_MODIFIER`.
+    const WAYPOINT_TRANSMIT_RANGE_CROUCH_MODIFIER_ID: &'static str =
+        "minecraft:waypoint_transmit_range_crouch";
+
+    /// The locator bar part of vanilla `updatePlayerAttributes`. Crouching zeroes the transmit
+    /// range, which takes your marker off everyone else's locator bar.
+    fn update_waypoint_crouch_modifier(&self) {
+        let crouching = self.living_entity.entity.pose.load() == EntityPose::Crouching;
+        let has_modifier = self
+            .living_entity
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&Attributes::WAYPOINT_TRANSMIT_RANGE.id)
+            .is_some_and(|instance| {
+                instance
+                    .modifiers
+                    .iter()
+                    .any(|m| m.id == Self::WAYPOINT_TRANSMIT_RANGE_CROUCH_MODIFIER_ID)
+            });
+        if crouching == has_modifier {
+            return;
+        }
+        self.living_entity
+            .update_attribute(&Attributes::WAYPOINT_TRANSMIT_RANGE, |instance| {
+                if crouching {
+                    instance.add_or_replace_modifier(Modifier {
+                        id: Self::WAYPOINT_TRANSMIT_RANGE_CROUCH_MODIFIER_ID.to_string(),
+                        amount: -1.0,
+                        operation: ModifierOperation::MultiplyTotal,
+                    });
+                } else {
+                    instance.remove_modifier(Self::WAYPOINT_TRANSMIT_RANGE_CROUCH_MODIFIER_ID);
+                }
+            });
+    }
+
     pub fn get_mining_speed(&self, block: &'static Block) -> f32 {
         self.sync_mining_efficiency();
         let held_item = self.inventory.held_item();
@@ -7038,11 +7214,10 @@ impl Player {
         let locale = Locale::from_str(&self.config.load().locale).unwrap_or(Locale::EnUs);
         let be_packet = match &*text.0.content {
             pumpkin_util::text::TextContent::Translate {
-                translate,
-                bedrock_translate,
+                bedrock_translate: Some(key),
                 with,
+                ..
             } => {
-                let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
                 let parameters = with
                     .iter()
                     .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
@@ -7434,6 +7609,7 @@ impl Player {
         // Vanilla uses IntMath.saturatedAdd here and resets everything when the level goes negative.
         let new_level = current_level.saturating_add(added_levels);
         if new_level < 0 {
+            self.experience_total.store(0, Ordering::Relaxed);
             self.set_experience(0, 0.0, 0);
         } else {
             self.set_experience_level(new_level, true);
@@ -7476,6 +7652,21 @@ impl Player {
             experience::add_points_to_level(current_level, current_points, added_points);
         let progress = experience::progress_in_level(new_points, new_level);
 
+        if new_level == 0
+            && new_points == 0
+            && i64::from(experience::points_to_level(current_level))
+                + i64::from(current_points)
+                + i64::from(added_points)
+                < 0
+        {
+            self.experience_total.store(0, Ordering::Relaxed);
+        } else {
+            let _ =
+                self.experience_total
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
+                        Some(total.wrapping_add(added_points).max(0))
+                    });
+        }
         // A pending advancement can finish after this player has left the world.
         self.set_experience_for(new_level, progress, new_points, || Some(self.clone()));
     }
@@ -9031,11 +9222,13 @@ impl EntityBase for Player {
     }
 
     fn get_name(&self) -> TextComponent {
-        //TODO: team color
         TextComponent::text(self.gameprofile.name.clone())
     }
 
-    fn get_display_name(&self) -> TextComponent {
+    fn get_display_name_with_team(
+        &self,
+        team: Option<&crate::world::scoreboard::Team>,
+    ) -> TextComponent {
         if let Some(display_name) = self
             .display_name
             .lock()
@@ -9044,7 +9237,7 @@ impl EntityBase for Player {
         {
             return display_name.clone();
         }
-        let name = self.get_name();
+        let name = crate::world::scoreboard::Team::format_member_name(team, self.get_name());
         let name_clone = name.clone();
         let mut name = name.click_event(ClickEvent::SuggestCommand {
             command: format!("/tell {} ", self.gameprofile.name.clone()).into(),
@@ -9061,7 +9254,6 @@ impl EntityBase for Player {
         self
     }
 
-    #[expect(clippy::too_many_lines)]
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.write_shoulders(nbt);
         nbt.put_int("DataVersion", DATA_VERSION);
@@ -9073,11 +9265,9 @@ impl EntityBase for Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .write_nbt(nbt);
 
-        let total_exp = experience::points_to_level(self.experience_level.load(Ordering::Relaxed))
-            .saturating_add(self.experience_points.load(Ordering::Relaxed));
         nbt.put_float("XpP", self.experience_progress.load());
         nbt.put_int("XpLevel", self.experience_level.load(Ordering::Relaxed));
-        nbt.put_int("XpTotal", total_exp);
+        nbt.put_int("XpTotal", self.experience_total.load(Ordering::Relaxed));
         nbt.put_int("XpSeed", self.enchantment_seed.load(Ordering::Relaxed));
         nbt.put_int("Score", self.score.load(Ordering::Relaxed));
         nbt.put_short("SleepTimer", self.sleeping_since.load().unwrap_or(0) as i16);
@@ -9110,20 +9300,9 @@ impl EntityBase for Player {
         // Store food level, saturation, exhaustion, and tick timer
         self.hunger_manager.write_nbt(nbt);
 
-        let air_supply = self
-            .breath_manager
-            .air_supply
-            .load(Ordering::Relaxed)
-            .clamp(0, super::breath::MAX_AIR);
+        let air_supply = self.breath_manager.air_supply.load(Ordering::Relaxed);
         nbt.put_short("Air", air_supply as i16);
         nbt.put_int("AirSupply", air_supply);
-        nbt.put_int(
-            "DrowningTick",
-            self.breath_manager
-                .drowning_tick
-                .load(Ordering::Relaxed)
-                .clamp(0, super::breath::DROWNING_INTERVAL - 1),
-        );
 
         nbt.put_string(
             "Dimension",
@@ -9196,6 +9375,7 @@ impl EntityBase for Player {
         let xp_p = nbt.get_float("XpP").unwrap_or(0.0);
         let xp_level = nbt.get_int("XpLevel");
         let total_exp = nbt.get_int("XpTotal").unwrap_or(0);
+        self.experience_total.store(total_exp, Ordering::Relaxed);
 
         if let Some(level) = xp_level {
             self.experience_level.store(level, Ordering::Relaxed);
@@ -9301,13 +9481,16 @@ impl EntityBase for Player {
             .map(i32::from)
             .or_else(|| nbt.get_int("AirSupply"))
         {
-            self.breath_manager
-                .air_supply
-                .store(air.clamp(0, super::breath::MAX_AIR), Ordering::Relaxed);
-        }
-        if let Some(tick) = nbt.get_int("DrowningTick") {
-            self.breath_manager.drowning_tick.store(
-                tick.clamp(0, super::breath::DROWNING_INTERVAL - 1),
+            // Older saves counted the underwater ticks separately once air reached zero.
+            let air = if air == 0 {
+                -nbt.get_int("DrowningTick")
+                    .unwrap_or(0)
+                    .clamp(0, super::breath::DROWNING_INTERVAL - 1)
+            } else {
+                air
+            };
+            self.breath_manager.air_supply.store(
+                air.clamp(1 - super::breath::DROWNING_INTERVAL, super::breath::MAX_AIR),
                 Ordering::Relaxed,
             );
         }

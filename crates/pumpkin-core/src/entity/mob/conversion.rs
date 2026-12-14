@@ -48,7 +48,11 @@ pub fn convert_to(
     convert_single(from, to, params);
     after_conversion(to);
     let leash_holder = from_entity.get_leash_holder();
-    world.spawn_entity(converted.clone());
+    if world.spawn_entity(converted.clone())
+        && let Some(team) = from.get_team_name()
+    {
+        transfer_team(from, &converted, &team);
+    }
     if let Some(holder) = leash_holder {
         converted.get_entity().attach_leash(&holder);
     }
@@ -79,8 +83,18 @@ pub fn split_on_death(
     if world.spawn_entity(converted.clone())
         && let Some(team) = from.get_team_name()
     {
-        converted.get_entity().join_team(&team);
+        transfer_team(from, &converted, &team);
     }
+}
+
+fn transfer_team(from: &dyn Mob, converted: &Arc<dyn EntityBase>, team: &str) {
+    converted.get_entity().join_team(team);
+    let world = from.get_entity().world.load_full();
+    world
+        .scoreboard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove_player_from_team(&*world, team, &from.get_scoreboard_name());
 }
 
 fn convert_single(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {

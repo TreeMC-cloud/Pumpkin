@@ -2536,6 +2536,10 @@ pub trait Mob: EntityBase + Send + Sync {
         false
     }
 
+    fn get_inventory_slot(&self, _slot: usize) -> Option<ItemStack> {
+        None
+    }
+
     fn can_replace_current_item(
         &self,
         new_item: &ItemStack,
@@ -2831,6 +2835,10 @@ pub trait Mob: EntityBase + Send + Sync {
             return monster_walk_target_value(level, pos);
         }
         0.0
+    }
+
+    fn get_mob_type_name(&self) -> Option<pumpkin_util::text::TextComponent> {
+        None
     }
 
     fn as_tamable(&self) -> Option<&dyn crate::entity::passive::tamable::TamableAnimal> {
