@@ -213,6 +213,35 @@ impl PaintingEntity {
 
         entity.remove();
     }
+    fn check_wall_support(&self) {
+        let index = self.entity.data.load(Ordering::Relaxed) as u8;
+        let face = BlockDirection::from_index(index).unwrap_or(BlockDirection::South);
+        if !face.is_horizontal() {
+            return;
+        }
+        let variant = self.variant();
+        let width = variant.width();
+        let height = variant.height();
+        let face_ccw = face.rotate_counter_clockwise();
+        let step_x = f64::from(face.to_offset().x);
+        let step_z = f64::from(face.to_offset().z);
+        let ccw_step_x = f64::from(face_ccw.to_offset().x);
+        let ccw_step_z = f64::from(face_ccw.to_offset().z);
+        let width_offset = if width.is_multiple_of(2) { 0.5 } else { 0.0 };
+        let height_offset = if height.is_multiple_of(2) { 0.5 } else { 0.0 };
+
+        let pos = self.entity.pos.load();
+        let target_pos = BlockPos::floored(
+            pos.x + step_x * 0.46875 - width_offset * ccw_step_x,
+            pos.y - height_offset,
+            pos.z + step_z * 0.46875 - width_offset * ccw_step_z,
+        );
+        let location = target_pos.offset(face.opposite().to_offset());
+        let world = self.entity.world.load();
+        if !Self::painting_fits(&world, location, face, variant) {
+            self.drop_and_remove(None);
+        }
+    }
 }
 
 impl EntityBase for PaintingEntity {
@@ -304,6 +333,12 @@ impl EntityBase for PaintingEntity {
     ) -> bool {
         self.drop_and_remove(Some(caller));
         true
+    }
+
+    fn tick(&self, _caller: &dyn EntityBase, _server: &crate::server::Server) {
+        if self.entity.is_alive() && self.entity.age.load(Ordering::Relaxed) % 100 == 0 {
+            self.check_wall_support();
+        }
     }
 
     fn can_hit(&self) -> bool {
