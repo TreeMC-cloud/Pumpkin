@@ -256,7 +256,7 @@ impl EnderDragonEntity {
                 &EntityType::ENDER_DRAGON,
             );
             let part = Arc::new(EnderDragonPart::new(part_entity, dragon_uuid));
-            // TODO: world.add_entity_silent(part.clone() as Arc<dyn EntityBase>);
+            world.add_entity_silent(part.clone() as Arc<dyn EntityBase>);
             parts.push(part);
         }
 
@@ -890,6 +890,15 @@ impl Mob for EnderDragonEntity {
 
     fn get_mob_gravity(&self) -> f64 {
         0.0
+    }
+}
+
+impl Drop for EnderDragonEntity {
+    fn drop(&mut self) {
+        let world = self.mob_entity.living_entity.entity.world.load();
+        for part in &self.parts {
+            world.remove_entity_silent(part.entity.entity_id);
+        }
     }
 }
 
