@@ -397,7 +397,7 @@ pub fn can_open_locked_container(
 
 fn lock_matches_item(predicate: &NbtCompound, stack: &ItemStack) -> bool {
     for (key, value) in &predicate.child_tags {
-        match key.as_str() {
+        match *key {
             "items" => match value {
                 pumpkin_nbt::tag::NbtTag::String(s) => {
                     let expected = s.strip_prefix("minecraft:").unwrap_or(s);
@@ -422,7 +422,7 @@ fn lock_matches_item(predicate: &NbtCompound, stack: &ItemStack) -> bool {
                     return false;
                 };
                 for (ckey, cval) in &components.child_tags {
-                    match ckey.as_str() {
+                    match *ckey {
                         "minecraft:custom_name" | "custom_name" => {
                             let Some(expected) =
                                 pumpkin_data::data_component_impl::CustomNameImpl::read_data(cval)
