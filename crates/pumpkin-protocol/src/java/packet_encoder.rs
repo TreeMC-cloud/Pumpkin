@@ -196,10 +196,20 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
         let payload_to_write: &[u8] = if let Some((compression_threshold, compression_level)) =
             self.compression
         {
-            if data_len >= compression_threshold {
-                self.compress_packet_data(packet_data.as_ref(), compression_level)?;
+            let compressed_smaller = if data_len >= compression_threshold {
+                let effective_level = if data_len >= 2048 {
+                    compression_level.clamp(6, 9)
+                } else {
+                    compression_level
+                };
+                self.compress_packet_data(packet_data.as_ref(), effective_level)?;
                 debug_assert!(!self.compression_scratch.is_empty());
+                data_len_var_int.written_size() + self.compression_scratch.len() < 1 + data_len
+            } else {
+                false
+            };
 
+            if compressed_smaller {
                 let full_packet_len_var_int: VarInt = (data_len_var_int.written_size()
                     + self.compression_scratch.len())
                 .try_into()

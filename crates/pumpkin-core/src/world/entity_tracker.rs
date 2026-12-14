@@ -283,12 +283,21 @@ impl TrackedEntity {
             self.send_motion(entity, world, None);
         }
 
-        // Java `CHeadRot` is per-tick. Bedrock watchers of this entity get head yaw from
-        // `send_bedrock_move` (`MoveActorDelta` HAS_HEAD_YAW), not from this packet.
-        let head_yaw = pack_degrees(entity.head_yaw.load());
-        if head_yaw != entity.last_sent_head_yaw.load(Relaxed) {
-            self.send_to_tracking_players(&CHeadRot::new(VarInt(self.entity_id), head_yaw), world);
-            entity.last_sent_head_yaw.store(head_yaw, Relaxed);
+        // Java `CHeadRot` stays 20 Hz for players, while non-player living entities follow
+        // `update_interval` and non-living entities skip `CHeadRot` completely.
+        // Bedrock watchers get head yaw from `send_bedrock_move` (`MoveActorDelta` HAS_HEAD_YAW).
+        let is_player = entity.entity_type == &EntityType::PLAYER;
+        if (is_player || tick.is_multiple_of(self.update_interval.max(1)) || needs_sync)
+            && self.entity.get_living_entity().is_some()
+        {
+            let head_yaw = pack_degrees(entity.head_yaw.load());
+            if head_yaw != entity.last_sent_head_yaw.load(Relaxed) {
+                self.send_to_tracking_players(
+                    &CHeadRot::new(VarInt(self.entity_id), head_yaw),
+                    world,
+                );
+                entity.last_sent_head_yaw.store(head_yaw, Relaxed);
+            }
         }
     }
 
@@ -301,8 +310,6 @@ impl TrackedEntity {
     ) -> Option<MoveSync> {
         let teleport_delay = self.teleport_delay.fetch_add(1, Relaxed) + 1;
         let base = entity.last_sent_pos.load();
-        let send_pos = (pos - base).length_squared() >= f64::from(7.629_394_5e-6f32)
-            || tick.is_multiple_of(60);
         let delta = match (
             i16::try_from(encode_pos(pos.x) - encode_pos(base.x)),
             i16::try_from(encode_pos(pos.y) - encode_pos(base.y)),
@@ -312,6 +319,11 @@ impl TrackedEntity {
             _ => None,
         };
         let on_ground = entity.on_ground.load(Relaxed);
+        let pos_changed = (pos - base).length_squared() >= f64::from(7.629_394_5e-6f32);
+        let has_quantized_delta = delta.is_none_or(|d| d.x != 0 || d.y != 0 || d.z != 0);
+        let send_pos = pos_changed
+            || (tick.is_multiple_of(60)
+                && (has_quantized_delta || self.was_on_ground.load(Relaxed) != on_ground));
         let is_arrow = [
             &EntityType::ARROW,
             &EntityType::SPECTRAL_ARROW,
