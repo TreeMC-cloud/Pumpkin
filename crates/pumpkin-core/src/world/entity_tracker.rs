@@ -750,6 +750,7 @@ impl TrackedEntity {
             return;
         }
         let entity_chunk = self.entity.get_entity().chunk_pos.load();
+        let has_viewers = self.has_viewers();
         let mut lazy_state: Option<(Vector3<f64>, u32)> = None;
         for snap in snapshots {
             if snap.entity_id == self.entity_id {
@@ -759,7 +760,9 @@ impl TrackedEntity {
                 .watched
                 .is_within_distance(entity_chunk.x, entity_chunk.y)
             {
-                self.remove_player(snap.player);
+                if has_viewers {
+                    self.remove_player(snap.player);
+                }
                 continue;
             }
             let (entity_pos, effective_range) = *lazy_state.get_or_insert_with(|| {
@@ -1540,6 +1543,9 @@ impl TrackedEntity {
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
+        if !self.is_seen_by(&player.gameprofile.id) {
+            return;
+        }
         let transition = self.lock_pairing_transitions();
         if self.remove_viewer(player, false) && self.begin_removal(player, &OnceCell::new()) {
             drop(transition);
