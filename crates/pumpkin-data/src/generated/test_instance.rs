@@ -294,6 +294,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:heavy_weighted_pressure_plate_signal_1" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/heavy_weighted_pressure_plate_signal_1.json"
         )),
+        "pumpkin:hoglin_breeding" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/hoglin_breeding.json"
+        )),
         "pumpkin:honey_block_supports_attached_blocks" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/honey_block_supports_attached_blocks.json"
         )),
@@ -889,6 +892,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:goat_snaps_horn_on_block",
         "pumpkin:hanging_lantern_breaks_when_ceiling_removed",
         "pumpkin:heavy_weighted_pressure_plate_signal_1",
+        "pumpkin:hoglin_breeding",
         "pumpkin:honey_block_supports_attached_blocks",
         "pumpkin:honey_pushed_sideways_drags_entities",
         "pumpkin:hopper_chain_three_hoppers_to_chest",
