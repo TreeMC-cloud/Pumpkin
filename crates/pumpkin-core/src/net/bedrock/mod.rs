@@ -1940,6 +1940,8 @@ impl BedrockClient {
                     "Bedrock client rejected a server packet"
                 );
             }
+            // ServerSettingsRequestPacket (ID 102): empty client request for custom server settings UI
+            102 => {}
             _ => {
                 warn!("Bedrock: Received Unknown Game packet: {}", packet.id);
             }

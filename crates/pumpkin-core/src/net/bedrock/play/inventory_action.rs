@@ -289,6 +289,9 @@ impl BedrockClient {
                                 {
                                     stack.decrement(1);
                                 }
+                            } else {
+                                server.item_registry.on_use(&stack, player, Hand::Right);
+                                return;
                             }
                         }
                         if before.is_damageable() && stack.is_empty() {

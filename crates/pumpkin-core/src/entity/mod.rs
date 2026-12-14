@@ -6909,9 +6909,26 @@ impl Entity {
             let (dismount_pos, _) =
                 passenger_entity.dismount_candidate(dismount_pos, passenger_entity.pose.load());
             passenger_entity.set_pos(dismount_pos);
+            passenger_entity.last_sent_pos.store(dismount_pos);
+
+            let sync_packet = CEntityPositionSync::new(
+                passenger_entity.entity_id.into(),
+                dismount_pos,
+                passenger_entity.velocity.load(),
+                passenger_entity.yaw.load(),
+                passenger_entity.pitch.load(),
+                passenger_entity.head_yaw.load(),
+                passenger_entity.on_ground.load(Ordering::SeqCst),
+            );
+            let passenger_chunk = passenger_entity.chunk_pos.load();
 
             // Phase 2: Teleport to safety (unblocks movement)
             if let Some(player) = passenger.get_player() {
+                world.broadcast_to_chunk_except(
+                    passenger_chunk,
+                    &[passenger_entity.entity_uuid],
+                    &sync_packet,
+                );
                 if let Some(id) = teleport_id {
                     player.get_entity().set_pos(dismount_pos);
                     // Update awaiting_teleport with the real dismount position
@@ -6949,6 +6966,7 @@ impl Entity {
                 }
             } else {
                 passenger_entity.set_pos(dismount_pos);
+                world.broadcast_to_chunk(passenger_chunk, &sync_packet);
             }
             true
         } else {
