@@ -3825,7 +3825,7 @@ impl World {
                         self.dimension.min_y,
                     );
 
-                if height >= self.dimension.min_y {
+                if height > self.dimension.min_y {
                     return height;
                 }
 

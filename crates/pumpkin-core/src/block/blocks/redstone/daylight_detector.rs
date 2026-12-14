@@ -90,6 +90,10 @@ impl DaylightDetectorBlock {
 
     pub fn update_signal_strength(world: &Arc<World>, block_pos: &BlockPos) {
         let (block, state) = world.get_block_and_state(block_pos);
+        if block.id != pumpkin_data::Block::DAYLIGHT_DETECTOR.id {
+            world.remove_block_entity(block_pos);
+            return;
+        }
         let mut props = DaylightDetectorProperties::from_state_id(state.id);
 
         let target = Self::calculate_signal_strength(

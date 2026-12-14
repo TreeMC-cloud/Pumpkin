@@ -8017,6 +8017,18 @@ impl Player {
         }
 
         if self.gamemode.load() == GameMode::Spectator {
+            let mut event = InventoryClickEvent::new(
+                self,
+                window_type,
+                click_type,
+                slot,
+                raw_slot,
+                clicked_item,
+                cursor_item,
+                i32::from(hotbar_button),
+            );
+            crate::plugin::Cancellable::set_cancelled(&mut event, true);
+            server.plugin_manager.fire_blocking(server, event);
             let screen_handler_arc = self
                 .current_screen_handler
                 .lock()

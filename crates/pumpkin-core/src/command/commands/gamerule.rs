@@ -100,6 +100,18 @@ impl CommandExecutor for SetBoolExecutor {
             }
         }
 
+        if self.0 == GameRule::AdvanceTime {
+            let server = context.server();
+            for world in server.worlds.load().iter() {
+                let level_time = world
+                    .level_time
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                level_time.send_time(world);
+            }
+        }
+
         let value_component = TextComponent::text(arg_value.to_string());
         context.source.send_feedback(
             TextComponent::translate_cross(
