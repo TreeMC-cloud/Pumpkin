@@ -9,7 +9,7 @@ use pumpkin_world::world::BlockFlags;
 
 use crate::block::entities::vault::VaultBlockEntity;
 use crate::block::registry::BlockActionResult;
-use crate::block::{BlockBehaviour, OnPlaceArgs, PlacedArgs, UseWithItemArgs};
+use crate::block::{BlockBehaviour, BrokenArgs, OnPlaceArgs, PlacedArgs, UseWithItemArgs};
 use crate::entity::EntityBase;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
@@ -31,6 +31,10 @@ impl BlockBehaviour for VaultBlock {
     fn placed(&self, args: PlacedArgs<'_>) {
         let entity = VaultBlockEntity::new(*args.position);
         args.world.add_block_entity(Arc::new(entity));
+    }
+
+    fn broken(&self, args: BrokenArgs<'_>) {
+        args.world.remove_block_entity(args.position);
     }
 
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
