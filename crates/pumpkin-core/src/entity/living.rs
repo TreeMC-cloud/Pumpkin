@@ -5111,11 +5111,12 @@ impl EntityBase for LivingEntity {
             // Vanilla `aiStep`: tiny leftovers stop before travel
             self.entity.check_zero_velo();
             // Players are client-authoritative (Vanilla: `!isLocalInstanceAuthoritative()`).
-            // Do not run server-side `travel()` gravity integration on player velocity; keep it
-            // aligned with the last client movement unless a server impulse is pending.
+            // Do not run server-side `travel()` gravity integration or copy client movement into
+            // velocity; Vanilla keeps `ServerPlayer.deltaMovement` at zero unless a server impulse
+            // is pending (client motion belongs in `movement` / `getKnownMovement`).
             if !self.entity.sync_velocity.load(Ordering::SeqCst) {
                 if !self.entity.velocity_dirty.load(Ordering::SeqCst) {
-                    self.entity.velocity.store(self.entity.movement.load());
+                    self.entity.velocity.store(Vector3::default());
                 }
                 if let Some(player) = caller.get_player() {
                     let friction = if self.entity.is_in_liquid() && !player.is_flying() {
