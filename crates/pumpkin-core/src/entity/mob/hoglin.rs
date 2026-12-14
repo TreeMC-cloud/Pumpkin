@@ -12,6 +12,8 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
+use crate::entity::ai::goal::{Controls, Goal};
+use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::mob::spawn::{SpawnGroupData, SpawnRuleLevel};
 use crate::entity::{
     Entity, EntityBase,
@@ -25,6 +27,84 @@ use crate::entity::{
 };
 use crate::entity::{passive::animal::Animal, player::Player};
 use crate::world::World;
+
+fn find_nearest_repellent(world: &World, origin: BlockPos) -> Option<BlockPos> {
+    let mut best: Option<(i32, BlockPos)> = None;
+    for dx in -8..=8 {
+        for dy in -4..=4 {
+            for dz in -8..=8 {
+                let pos = BlockPos::new(origin.0.x + dx, origin.0.y + dy, origin.0.z + dz);
+                if world
+                    .get_block(&pos)
+                    .has_tag(&tag::Block::MINECRAFT_HOGLIN_REPELLENTS)
+                {
+                    let d2 = dx * dx + dy * dy + dz * dz;
+                    if best.is_none_or(|(b, _)| d2 < b) {
+                        best = Some((d2, pos));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+struct HoglinRetreatGoal {
+    repellent: Option<BlockPos>,
+    scan_cooldown: i32,
+}
+
+impl Goal for HoglinRetreatGoal {
+    fn controls(&self) -> Controls {
+        Controls::MOVE
+    }
+
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        self.scan_cooldown -= 1;
+        if self.scan_cooldown > 0 {
+            return false;
+        }
+        self.scan_cooldown = 20;
+        let entity = mob.get_entity();
+        let world = entity.world.load();
+        self.repellent = find_nearest_repellent(&world, entity.block_pos.load());
+        self.repellent.is_some()
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        let Some(rep) = self.repellent else {
+            return false;
+        };
+        let pos = mob.get_entity().pos.load();
+        let rc = rep.to_centered_f64();
+        let dx = pos.x - rc.x;
+        let dy = pos.y - rc.y;
+        let dz = pos.z - rc.z;
+        dx * dx + dy * dy + dz * dz < 64.0
+            && !mob.get_mob_entity().steered().navigator().is_idle()
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        mob.get_mob_entity().set_target(None);
+        mob.play_entity_sound(Sound::EntityHoglinRetreat, 1.0, 1.0);
+        if let Some(rep) = self.repellent {
+            let pos = mob.get_entity().pos.load();
+            let rc = rep.to_centered_f64();
+            let mut away = pos.sub(&rc);
+            let len = away.length().max(0.001);
+            away = away.multiply(10.0 / len, 0.0, 10.0 / len);
+            let dest = Vector3::new(pos.x + away.x, pos.y, pos.z + away.z);
+            mob.get_mob_entity()
+                .steered()
+                .navigator()
+                .set_progress(NavigatorGoal::new(pos, dest, 1.0));
+        }
+    }
+
+    fn stop(&mut self, _mob: &dyn Mob) {
+        self.repellent = None;
+    }
+}
 
 pub struct HoglinEntity {
     pub mob_entity: MobEntity,
@@ -87,6 +167,13 @@ impl HoglinEntity {
             let goal_selector = &mob_arc.mob_entity.goals_selector;
 
             goal_selector.add_goal(0, Box::new(SwimGoal::default()));
+            goal_selector.add_goal(
+                1,
+                Box::new(HoglinRetreatGoal {
+                    repellent: None,
+                    scan_cooldown: 0,
+                }),
+            );
             goal_selector.add_goal(3, BreedGoal::new(0.6));
             goal_selector.add_goal(4, Box::new(MeleeAttackGoal::new(1.0, true)));
             goal_selector.add_goal(5, Box::new(WanderAroundGoal::new(1.0)));
@@ -206,7 +293,9 @@ impl Animal for HoglinEntity {
     }
 
     fn animal_walk_target_value(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
-        if level.get_block(&pos.down()).id == Block::CRIMSON_NYLIUM.id {
+        if find_nearest_repellent(level.world(), *pos).is_some() {
+            -1.0
+        } else if level.get_block(&pos.down()).id == Block::CRIMSON_NYLIUM.id {
             10.0
         } else {
             0.0
