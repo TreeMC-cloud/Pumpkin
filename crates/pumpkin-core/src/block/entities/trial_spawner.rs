@@ -833,8 +833,8 @@ pub struct TrialSpawner {
     pub is_ominous: bool,
 }
 
-struct TrialSpawnerSpawn {
-    entity: Arc<dyn EntityBase>,
+pub(crate) struct TrialSpawnerSpawn {
+    pub(crate) entity: Arc<dyn EntityBase>,
     position: BlockPos,
 }
 
@@ -1091,12 +1091,12 @@ impl TrialSpawner {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn spawn_mob(
+    pub(crate) fn spawn_mob(
         &mut self,
         world: &Arc<World>,
         spawner_pos: BlockPos,
     ) -> Option<TrialSpawnerSpawn> {
-        let (entity_type, spawn_range, equipment_loot_table, is_baby, slime_size, only_id) = {
+        let (entity_type, spawn_range, equipment_loot_table, entity_nbt) = {
             let active_cfg = if self.is_ominous {
                 &self.config.ominous
             } else {
@@ -1111,20 +1111,10 @@ impl TrialSpawner {
                         .and_then(|eq| eq.get_string("loot_table"))
                 })
                 .map(ToString::to_string);
-            let raw = spawn_data.and_then(|sd| sd.raw_entity_nbt.as_ref());
-            let baby = raw
-                .and_then(|r| {
-                    r.get_bool("IsBaby")
-                        .or_else(|| r.get_byte("IsBaby").map(|b| b != 0))
-                })
-                .unwrap_or(false);
-            let size = raw.and_then(|r| {
-                r.get_byte("Size")
-                    .or_else(|| r.get_int("Size").map(|i| i as i8))
-            });
-            // finalizes only when the entity compound is just the id.
-            let only_id = raw.is_none_or(|r| r.child_tags.len() <= 1);
-            (ent_type, active_cfg.spawn_range, equip, baby, size, only_id)
+            let entity_nbt = spawn_data
+                .and_then(|sd| sd.raw_entity_nbt.clone())
+                .unwrap_or_default();
+            (ent_type, active_cfg.spawn_range, equip, entity_nbt)
         };
 
         let mut rng = rand::rng();
@@ -1153,23 +1143,10 @@ impl TrialSpawner {
             return None;
         }
 
-        let entity =
-            crate::entity::r#type::from_type(entity_type, spawn_pos, world, Uuid::new_v4());
-
-        let yaw = rng.random::<f32>() * 360.0;
-        entity.get_entity().set_rotation(yaw, 0.0);
-
-        if is_baby && let Some(mob) = entity.get_mob() {
-            // Each mob type syncs its own baby flag (zombie, piglin, ageable...); poking a
-            // single tracked-data key here would send the wrong field type to some mobs.
-            mob.spawn_as_baby();
-        }
-
-        if let Some(size) = slime_size {
-            entity
-                .get_entity()
-                .set_synced_data(pumpkin_data::tracked_data::slime::ID_SIZE, i32::from(size));
-        }
+        let entity = crate::entity::r#type::load_entity(entity_type, spawn_pos, &entity_nbt, world);
+        let base_entity = entity.get_entity();
+        base_entity.set_pos(spawn_pos);
+        base_entity.set_rotation(rng.random::<f32>() * 360.0, 0.0);
 
         if !world.no_entity_collision(Some(entity.as_ref()), spawn_box)
             || entity
@@ -1188,8 +1165,8 @@ impl TrialSpawner {
             return None;
         }
 
-        // TODO: load the spawn data entity NBT into the mob instead of the baby/slime-size special cases.
-        if only_id {
+        // finalizes only when the entity compound is just the id.
+        if entity_nbt.child_tags.len() <= 1 {
             crate::entity::mob::spawn::finalize_spawn(
                 &entity,
                 world,
@@ -1229,8 +1206,17 @@ impl TrialSpawner {
             living.send_equipment_changes(&equipment_changes);
         }
 
-        if !world.spawn_entity(entity.clone()) {
+        let entities = crate::entity::r#type::self_and_passengers(&entity);
+        if entities.iter().any(|entity| {
+            world
+                .get_entity_by_uuid(entity.get_entity().entity_uuid)
+                .is_some()
+        }) || !world.spawn_entity(entity.clone())
+        {
             return None;
+        }
+        for passenger in entities.into_iter().skip(1) {
+            world.spawn_entity(passenger);
         }
 
         let flame_data = i32::from(self.is_ominous);

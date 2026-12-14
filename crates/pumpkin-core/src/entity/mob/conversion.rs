@@ -76,7 +76,11 @@ pub fn split_on_death(
     };
     convert_common(from, to, ConversionParams::single(false, false));
     after_conversion(to);
-    world.spawn_entity(converted);
+    if world.spawn_entity(converted.clone())
+        && let Some(team) = from.get_team_name()
+    {
+        converted.get_entity().join_team(&team);
+    }
 }
 
 fn convert_single(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
