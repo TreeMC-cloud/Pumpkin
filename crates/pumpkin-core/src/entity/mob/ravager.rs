@@ -166,9 +166,8 @@ impl RavagerEntity {
                     Some(self),
                 );
             }
-            if cand.get_player().is_none() {
-                self.strong_knockback(cand.as_ref());
-            }
+            self.strong_knockback(cand.as_ref());
+            cand_entity.mark_hurt();
         }
 
         world.emit_game_event_with_context(
