@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use pumpkin_data::block_properties::{SculkCatalystLikeProperties, SculkVeinLikeProperties};
+use pumpkin_data::block_properties::{GlowLichenLikeProperties, SculkCatalystLikeProperties};
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection};
@@ -119,7 +119,10 @@ impl BlockEntity for SculkCatalystBlockEntity {
             .iter()
             .map(|cursor| {
                 let mut c = NbtCompound::new();
-                c.put_int_array("pos", vec![cursor.pos.0.x, cursor.pos.0.y, cursor.pos.0.z]);
+                c.put(
+                    "pos",
+                    NbtTag::IntArray(vec![cursor.pos.0.x, cursor.pos.0.y, cursor.pos.0.z]),
+                );
                 c.put_int("charge", cursor.charge);
                 c.put_int("decay_delay", cursor.decay_delay);
                 c.put_int("update_delay", cursor.update_delay);
@@ -321,9 +324,9 @@ impl SculkCatalystBlockEntity {
             let state_id = world.get_block_state_id(&neighbor);
             let block = state_id.to_block();
             let mut props = if block == &Block::SCULK_VEIN {
-                SculkVeinLikeProperties::from_state_id(state_id)
+                GlowLichenLikeProperties::from_state_id(state_id)
             } else if state_id.to_state().is_air() {
-                SculkVeinLikeProperties::default(&Block::SCULK_VEIN)
+                GlowLichenLikeProperties::default(&Block::SCULK_VEIN)
             } else {
                 continue;
             };

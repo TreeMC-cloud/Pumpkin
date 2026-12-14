@@ -11,11 +11,13 @@ use pumpkin_util::math::position::BlockPos;
 
 use crate::entity::{
     Entity, EntityBase,
-    ai::goal::{
-        active_target::{ActiveTargetGoal, TargetMatch},
-        look_around::RandomLookAroundGoal,
-        look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, revenge::RevengeGoal,
-        swim::SwimGoal, wander_around::WanderAroundGoal,
+    ai::{
+        goal::{
+            active_target::ActiveTargetGoal, look_around::RandomLookAroundGoal,
+            look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, revenge::RevengeGoal,
+            swim::SwimGoal, wander_around::WanderAroundGoal,
+        },
+        target_match::TargetMatch,
     },
     living::LivingEntity,
     mob::{Mob, MobEntity, MobMetadata, hoglin::throw_target},
