@@ -3,8 +3,8 @@ use std::sync::Mutex;
 
 use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::{
-    GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnNeighborUpdateArgs, OnPlaceArgs,
-    PathComputationType, PlacedArgs,
+    GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnEntityCollisionArgs,
+    OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType, PlacedArgs,
 };
 use crate::block::{
     registry::BlockActionResult,
@@ -54,9 +54,29 @@ pub struct HopperBlock;
 
 type HopperLikeProperties = pumpkin_data::block_properties::HopperLikeProperties;
 
-// TODO vanilla `HopperBlock.entityInside`: an item entity touching `SUCK_AABB` is pulled in right away
-// (through `tryMoveItems`, so the cooldown still applies), not only on the hopper's own transfer tick.
+// `HopperBlock.entityInside` is handled in `on_entity_collision` via `SUCK_AABB` and `try_move_items`.
 impl BlockBehaviour for HopperBlock {
+    fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
+        if args.entity.get_item_entity().is_none() {
+            return;
+        }
+        let props = HopperLikeProperties::from_state_id(args.state.id);
+        if !props.enabled {
+            return;
+        }
+        if !crate::block::entities::hopper::SUCK_AABB
+            .at_pos(*args.position)
+            .intersects(&args.entity.get_entity().bounding_box.load())
+        {
+            return;
+        }
+        if let Some(block_entity) = args.world.get_block_entity(args.position)
+            && let Some(hopper) = block_entity.as_any().downcast_ref::<HopperBlockEntity>()
+        {
+            hopper.try_move_items(props, args.world);
+        }
+    }
+
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
         if !crate::block::entities::can_open_container_at(
             args.world,

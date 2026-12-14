@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Vanilla `Hopper.SUCK_AABB`: from the hopper's bowl up to the top of the block above.
-const SUCK_AABB: BoundingBox = BoundingBox::new_array([0.0, 11.0 / 16.0, 0.0], [1.0, 2.0, 1.0]);
+pub(crate) const SUCK_AABB: BoundingBox = BoundingBox::new_array([0.0, 11.0 / 16.0, 0.0], [1.0, 2.0, 1.0]);
 const TRANSFER_COOLDOWN_TAG: &str = "TransferCooldown";
 
 pub struct HopperBlockEntity {
@@ -402,7 +402,7 @@ impl HopperBlockEntity {
         Self::put_back(source, slot, one_item).map_or(Ok(false), Err)
     }
 
-    fn try_move_items(&self, state: HopperLikeProperties, world: &Arc<World>) {
+    pub(crate) fn try_move_items(&self, state: HopperLikeProperties, world: &Arc<World>) {
         // Emptiness before the cooldown check, so a just inserted item isn't ejected this tick.
         let has_items = !self.is_empty();
         if self.cooldown_time.load(Ordering::Relaxed) <= 0 && state.enabled {
