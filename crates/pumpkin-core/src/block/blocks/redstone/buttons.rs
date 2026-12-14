@@ -24,6 +24,7 @@ use crate::block::{
     GetStateForNeighborUpdateArgs, NormalUseArgs, OnEntityCollisionArgs, OnPlaceArgs,
     OnScheduledTickArgs, OnStateReplacedArgs,
 };
+use crate::entity::player::Player;
 use crate::entity::projectile::abstract_arrow::is_abstract_arrow;
 use crate::world::World;
 
@@ -50,7 +51,7 @@ pub struct ButtonBlock;
 
 impl BlockBehaviour for ButtonBlock {
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
-        if Self::press(args.world, args.position) {
+        if Self::press_by_player(Some(args.player), args.world, args.position) {
             BlockActionResult::Success
         } else {
             BlockActionResult::Consume
@@ -176,6 +177,10 @@ impl ButtonBlock {
     /// pressed, so callers can tell the two cases apart the way vanilla's
     /// `ButtonBlock::useWithoutItem` does.
     pub(crate) fn press(world: &Arc<World>, block_pos: &BlockPos) -> bool {
+        Self::press_by_player(None, world, block_pos)
+    }
+
+    fn press_by_player(player: Option<&Player>, world: &Arc<World>, block_pos: &BlockPos) -> bool {
         let (block, state) = world.get_block_and_state_id(block_pos);
         if !block.has_tag(&tag::Block::MINECRAFT_BUTTONS) {
             return false;
@@ -201,7 +206,17 @@ impl ButtonBlock {
         Self::update_neighbors(world, block_pos, button_props);
         let delay = if is_stone_button(block) { 20 } else { 30 };
         world.schedule_block_tick(block, *block_pos, delay, TickPriority::Normal);
-        world.play_block_sound(get_sound(block, true), SoundCategory::Blocks, *block_pos);
+        if let Some(player) = player {
+            // The client predicts the press sound, so exclude the pressing player.
+            world.play_block_sound_expect(
+                player,
+                get_sound(block, true),
+                SoundCategory::Blocks,
+                *block_pos,
+            );
+        } else {
+            world.play_block_sound(get_sound(block, true), SoundCategory::Blocks, *block_pos);
+        }
         world.emit_game_event(GameEvent::BlockActivate.name(), block_pos.to_centered_f64());
 
         true

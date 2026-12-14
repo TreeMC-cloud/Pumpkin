@@ -1,12 +1,17 @@
 use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::{Block, BlockDirection, tag, tag::Taggable};
 use pumpkin_util::math::{
     boundingbox::BoundingBox,
     position::{BlockPos, chunk_section_from_pos},
+    vector2::Vector2,
     vector3::Vector3,
 };
 use pumpkin_world::generation::section_coords::section_to_block;
 
 use super::{World, entity_islands};
+use crate::block::blocks::redstone::sculk_sensor::SculkSensorBlock;
+use crate::block::entities::calibrated_sculk_sensor::CalibratedSculkSensorBlockEntity;
+use crate::block::entities::sculk_sensor::SculkSensorBlockEntity;
 use crate::entity::EntityBase;
 
 pub struct GameEventContext<'a> {
@@ -92,5 +97,96 @@ impl World {
                 listener.handle_game_event(self, event, context, position);
             });
         }
+
+        self.notify_sculk_sensors(event, position, context);
     }
+
+    fn notify_sculk_sensors(
+        &self,
+        event: GameEvent,
+        position: Vector3<f64>,
+        context: &GameEventContext<'_>,
+    ) {
+        if event == GameEvent::SculkSensorTendrilsClicking {
+            return;
+        }
+        let frequency = event.vibration_frequency();
+        if frequency == 0 {
+            return;
+        }
+        if let Some(source) = context.source_entity {
+            let ignored_while_sneaking = tag::GameEvent::MINECRAFT_IGNORE_VIBRATIONS_SNEAKING
+                .0
+                .contains(&event.name());
+            if source.is_spectator()
+                || source.dampens_vibrations()
+                || (source.is_stepping_carefully() && ignored_while_sneaking)
+            {
+                return;
+            }
+        }
+        let Some(arc_world) = self.weak_self().and_then(|w| w.upgrade()) else {
+            return;
+        };
+
+        let center = BlockPos::floored_v(position);
+        let min_cx = (center.0.x - 16).div_euclid(16);
+        let max_cx = (center.0.x + 16).div_euclid(16);
+        let min_cz = (center.0.z - 16).div_euclid(16);
+        let max_cz = (center.0.z + 16).div_euclid(16);
+
+        let mut candidates: Vec<(BlockPos, bool)> = Vec::new();
+        for cx in min_cx..=max_cx {
+            for cz in min_cz..=max_cz {
+                if let Some(chunk_bes) = self.block_entities.get(&Vector2::new(cx, cz)) {
+                    for (&pos, be) in chunk_bes.iter() {
+                        let id = be.resource_location();
+                        if id == SculkSensorBlockEntity::ID {
+                            candidates.push((pos, false));
+                        } else if id == CalibratedSculkSensorBlockEntity::ID {
+                            candidates.push((pos, true));
+                        }
+                    }
+                }
+            }
+        }
+
+        for (sensor_pos, is_calibrated) in candidates {
+            let max_radius = if is_calibrated { 16.0 } else { 8.0 };
+            let target = sensor_pos.to_centered_f64();
+            let dx = target.x - position.x;
+            let dy = target.y - position.y;
+            let dz = target.z - position.z;
+            let dist_sq = dx * dx + dy * dy + dz * dz;
+            if dist_sq > max_radius * max_radius {
+                continue;
+            }
+            if is_vibration_occluded(self, position, target) {
+                continue;
+            }
+            let block = if is_calibrated {
+                &Block::CALIBRATED_SCULK_SENSOR
+            } else {
+                &Block::SCULK_SENSOR
+            };
+            let power =
+                SculkSensorBlock::get_redstone_strength_for_distance(dist_sq.sqrt(), max_radius);
+            SculkSensorBlock::trigger_vibration(&arc_world, &sensor_pos, block, frequency, power);
+        }
+    }
+}
+
+fn is_vibration_occluded(world: &World, origin: Vector3<f64>, destination: Vector3<f64>) -> bool {
+    let from = BlockPos::floored_v(origin).to_centered_f64();
+    let to = BlockPos::floored_v(destination).to_centered_f64();
+    BlockDirection::all().iter().all(|direction| {
+        let nudged_source = from + direction.to_offset().to_f64() * f64::from(1.0e-5f32);
+        pumpkin_world::clip::traverse_blocks(nudged_source, to, |pos| {
+            world
+                .get_block(pos)
+                .has_tag(&tag::Block::MINECRAFT_OCCLUDES_VIBRATION_SIGNALS)
+                .then_some(())
+        })
+        .is_some()
+    })
 }

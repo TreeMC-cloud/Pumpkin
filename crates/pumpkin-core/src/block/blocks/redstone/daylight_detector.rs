@@ -37,11 +37,14 @@ impl BlockBehaviour for DaylightDetectorBlock {
             return BlockActionResult::Pass;
         }
 
-        let state = args.world.get_block_state(args.position);
+        let (block, state) = args.world.get_block_and_state(args.position);
+        if block.id != pumpkin_data::Block::DAYLIGHT_DETECTOR.id {
+            return BlockActionResult::Pass;
+        }
         let mut props = DaylightDetectorProperties::from_state_id(state.id);
         props.inverted = !props.inverted;
 
-        let new_state = props.to_state_id(args.block);
+        let new_state = props.to_state_id(block);
         args.world
             .set_block_state(args.position, new_state, BlockFlags::NOTIFY_LISTENERS);
         args.world.emit_game_event(

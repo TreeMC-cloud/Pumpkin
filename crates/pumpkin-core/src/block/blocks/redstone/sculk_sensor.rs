@@ -71,7 +71,30 @@ fn get_calibrated_sculk_sensor_input_strength(
 }
 
 impl SculkSensorBlock {
+    /// Vanilla `VibrationSystem.getRedstoneStrengthForDistance(distance, radius)`.
+    #[must_use]
+    pub fn get_redstone_strength_for_distance(distance: f64, radius: f64) -> u8 {
+        if distance <= 0.0 || radius <= 0.0 {
+            return 15;
+        }
+        let ratio = (distance / radius).clamp(0.0, 1.0);
+        let strength = ((1.0 - ratio) * 14.0).floor() as i32 + 1;
+        strength.clamp(1, 15) as u8
+    }
+
     pub fn trigger(world: &Arc<World>, pos: &BlockPos, block: &Block, power: u8) {
+        Self::trigger_vibration(world, pos, block, power, power);
+    }
+
+    pub fn trigger_vibration(
+        world: &Arc<World>,
+        pos: &BlockPos,
+        block: &Block,
+        frequency: u8,
+        power: u8,
+    ) {
+        let frequency = frequency.clamp(1, 15);
+        let power = power.clamp(1, 15);
         if block.id == BlockId::SCULK_SENSOR {
             let state = world.get_block_state(pos);
             let mut props = SculkSensorLikeProperties::from_state_id(state.id);
@@ -82,7 +105,7 @@ impl SculkSensorBlock {
                     *sensor_be
                         .last_vibration_frequency
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = power as i32;
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = i32::from(frequency);
                 }
 
                 props.sculk_sensor_phase = SculkSensorPhase::Active;
@@ -109,7 +132,7 @@ impl SculkSensorBlock {
                 let calibrated_freq =
                     get_calibrated_sculk_sensor_input_strength(world, pos, props.facing);
 
-                if calibrated_freq > 0 && calibrated_freq != power {
+                if calibrated_freq > 0 && calibrated_freq != frequency {
                     return;
                 }
 
@@ -121,7 +144,7 @@ impl SculkSensorBlock {
                     *cal_be
                         .last_vibration_frequency
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = power as i32;
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = i32::from(frequency);
                 }
 
                 props.sculk_sensor_phase = SculkSensorPhase::Active;
