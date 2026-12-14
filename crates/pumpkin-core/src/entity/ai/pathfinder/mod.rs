@@ -34,6 +34,19 @@ const TARGET_DISTANCE_MULTIPLIER: f32 = 1.5;
 const NODE_REACH_Y: f64 = 1.0;
 const MAX_TIME_RECOMPUTE: u64 = 20;
 const MAX_VISITED_NODES_MULTIPLIER: f32 = 16.0;
+const MAX_PATHFINDS_PER_TICK: usize = 32;
+
+static TICK_PATHFIND_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+pub fn reset_tick_pathfind_budget() {
+    TICK_PATHFIND_COUNT.store(0, Ordering::Relaxed);
+}
+
+fn try_consume_pathfind_budget() -> bool {
+    TICK_PATHFIND_COUNT.load(Ordering::Relaxed) < MAX_PATHFINDS_PER_TICK
+        && TICK_PATHFIND_COUNT.fetch_add(1, Ordering::Relaxed) < MAX_PATHFINDS_PER_TICK
+}
 
 pub struct PathFinder {
     max_visited_nodes: usize,
@@ -901,6 +914,7 @@ impl PathNavigation {
         let world_age = entity.entity.world.load().get_world_age() as u64;
         if world_age.saturating_sub(self.time_last_recompute) <= MAX_TIME_RECOMPUTE
             || !self.can_update_path(entity)
+            || !try_consume_pathfind_budget()
         {
             self.has_delayed_recomputation = true;
         } else if let Some(target) = self.target_pos {
@@ -916,6 +930,15 @@ impl PathNavigation {
             self.recompute_path(entity);
         }
         if self.has_pending_path {
+            let world_age = entity.entity.world.load().get_world_age() as u64;
+            if self.path.is_none()
+                && world_age.saturating_sub(self.time_last_recompute) <= 10
+            {
+                return;
+            }
+            if !try_consume_pathfind_budget() {
+                return;
+            }
             self.has_pending_path = false;
             if let Some(goal) = self.current_goal {
                 // Vanilla moveTo(Path): an equivalent route keeps the installed path and its progress.
@@ -923,6 +946,7 @@ impl PathNavigation {
                     Some(path) if path.same_as(self.path.as_ref()) => {}
                     path => self.path = path,
                 }
+                self.time_last_recompute = world_age;
                 if self.path.as_ref().is_some_and(|path| !path.is_done()) {
                     self.trim_path(entity);
                 }

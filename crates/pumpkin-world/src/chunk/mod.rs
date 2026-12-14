@@ -158,6 +158,7 @@ pub struct ChunkData {
     pub fluid_ticks: ChunkTickScheduler<&'static Fluid>,
     /// Incremented under the pending block entities lock when new live snapshots are installed.
     pub block_entity_snapshot_revision: AtomicU64,
+    pub encode_revision: AtomicU64,
     pub pending_block_entities: std::sync::Mutex<FxHashMap<BlockPos, NbtCompound>>,
     pub light_engine: std::sync::Mutex<ChunkLight>,
     pub light_populated: AtomicBool,
@@ -801,6 +802,7 @@ impl ChunkData {
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
             block_entity_snapshot_revision: AtomicU64::new(0),
+            encode_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(FxHashMap::default()),
             light_engine: std::sync::Mutex::new(ChunkLight::default()),
             light_populated: std::sync::atomic::AtomicBool::new(false),
@@ -955,6 +957,8 @@ impl ChunkData {
 
         if modified {
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.encode_revision
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
 
         drop(sections);

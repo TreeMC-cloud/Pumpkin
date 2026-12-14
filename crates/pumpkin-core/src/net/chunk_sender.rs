@@ -131,6 +131,8 @@ pub struct EncodedChunk {
     pub position: Vector2<i32>,
     pub payload: Bytes,
     pub chunk_ref: Weak<ChunkData>,
+    pub encode_revision: u64,
+    pub be_revision: u64,
 }
 
 impl EncodedChunk {
@@ -140,7 +142,18 @@ impl EncodedChunk {
             return false;
         };
 
-        self.position == candidate.position && Arc::ptr_eq(&held, &candidate.chunk)
+        self.position == candidate.position
+            && Arc::ptr_eq(&held, &candidate.chunk)
+            && self.encode_revision
+                == candidate
+                    .chunk
+                    .encode_revision
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            && self.be_revision
+                == candidate
+                    .chunk
+                    .block_entity_snapshot_revision
+                    .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -553,6 +566,12 @@ impl ChunkSender {
                     position: pos,
                     payload: Bytes::from(chunk_buf),
                     chunk_ref: Arc::downgrade(chunk),
+                    encode_revision: chunk
+                        .encode_revision
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    be_revision: chunk
+                        .block_entity_snapshot_revision
+                        .load(std::sync::atomic::Ordering::Relaxed),
                 })
             })
             .collect();
@@ -607,6 +626,12 @@ impl ChunkSender {
                     position: pos,
                     payload: Bytes::from(chunk_buf),
                     chunk_ref: Arc::downgrade(chunk),
+                    encode_revision: chunk
+                        .encode_revision
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    be_revision: chunk
+                        .block_entity_snapshot_revision
+                        .load(std::sync::atomic::Ordering::Relaxed),
                 };
                 cache.insert(pos, encoded.clone());
                 Some(encoded)

@@ -2246,6 +2246,7 @@ impl World {
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
         let start = std::time::Instant::now();
+        crate::entity::ai::pathfinder::reset_tick_pathfind_budget();
 
         self.flush_block_updates();
         self.flush_synced_block_events();
@@ -2304,7 +2305,9 @@ impl World {
         players.par_iter().for_each(|player| {
             player.tick(server);
         });
-        self.encoded_chunk_cache.clear();
+        if self.encoded_chunk_cache.len() > 2048 {
+            self.encoded_chunk_cache.clear();
+        }
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
         if server.tick_rate_manager.runs_normally() {
             for player in players.iter() {
