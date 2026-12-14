@@ -2462,7 +2462,20 @@ impl World {
         }
 
         let total_elapsed = start.elapsed();
-        if total_elapsed.as_millis() > 50 {
+        if total_elapsed.as_millis() > 200 {
+            warn!(
+                "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
+                total_elapsed.as_millis(),
+                packet_elapsed,
+                chunk_elapsed,
+                player_count,
+                player_elapsed,
+                entity_count,
+                entity_elapsed,
+                block_entity_count,
+                block_entity_elapsed,
+            );
+        } else if total_elapsed.as_millis() > 50 {
             debug!(
                 "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
                 total_elapsed.as_millis(),
