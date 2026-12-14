@@ -5079,21 +5079,24 @@ impl EntityBase for LivingEntity {
         } else if is_alive {
             // Vanilla `aiStep`: tiny leftovers stop before travel
             self.entity.check_zero_velo();
-            // Vanilla server `travel` for a player, which has no input. Unsent knockback
-            // goes out undecayed.
+            // Players are client-authoritative (Vanilla: `!isLocalInstanceAuthoritative()`).
+            // Do not run server-side `travel()` gravity integration on player velocity; keep it
+            // aligned with the last client movement unless a server impulse is pending.
             if !self.entity.sync_velocity.load(Ordering::SeqCst) {
-                let old_y = self.entity.velocity.load().y;
-                let friction = self.travel(caller);
-                let player = caller.get_player();
-                if let Some(player) = player {
-                    player.tick_push_residual(friction);
+                if !self.entity.velocity_dirty.load(Ordering::SeqCst) {
+                    self.entity.velocity.store(self.entity.movement.load());
                 }
-                // Vanilla `Player.travel` while flying keeps 0.6 of the old vertical speed
-                if player.is_some_and(super::player::Player::is_flying) {
-                    let velo = self.entity.velocity.load();
-                    self.entity
-                        .velocity
-                        .store(Vector3::new(velo.x, old_y * 0.6, velo.z));
+                if let Some(player) = caller.get_player() {
+                    let friction = if self.entity.is_in_liquid() && !player.is_flying() {
+                        if self.entity.touching_water.load(SeqCst) {
+                            0.8
+                        } else {
+                            0.5
+                        }
+                    } else {
+                        self.get_block_friction() * 0.91
+                    };
+                    player.tick_push_residual(friction);
                 }
             }
 

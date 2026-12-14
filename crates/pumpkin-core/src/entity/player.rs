@@ -3366,6 +3366,7 @@ impl Player {
             return;
         };
         entity.velocity.store(velocity);
+        entity.velocity_dirty.store(false, Ordering::SeqCst);
         entity.send_velocity_to_watchers();
         self.send_own_velocity(velocity);
     }

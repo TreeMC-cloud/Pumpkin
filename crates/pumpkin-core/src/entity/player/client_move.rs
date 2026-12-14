@@ -282,6 +282,11 @@ impl Player {
         let pos = target.unwrap_or(last_pos);
         let was_on_ground = entity.on_ground.load(Ordering::Relaxed);
         entity.set_pos(pos);
+        if !entity.sync_velocity.load(Ordering::SeqCst)
+            && !entity.velocity_dirty.load(Ordering::SeqCst)
+        {
+            entity.velocity.store(entity.movement.load());
+        }
 
         let delta = Vector3::new(pos.x - last_pos.x, pos.y - last_pos.y, pos.z - last_pos.z);
         let distance = last_pos.squared_distance_to_vec(&pos).sqrt();
