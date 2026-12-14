@@ -8,7 +8,7 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::potion::Effect;
-use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockState};
 use pumpkin_nbt::compound::NbtCompound;
@@ -213,15 +213,18 @@ impl HoglinEntity {
             &EntityType::ZOGLIN,
             ConversionParams::single(true, false),
             |zoglin| {
-                zoglin.get_mob_entity().living_entity.add_effect(Effect {
-                    effect_type: &StatusEffect::NAUSEA,
-                    duration: NAUSEA_DURATION_TICKS,
-                    amplifier: 0,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                });
+                zoglin.get_mob_entity().living_entity.add_effect(
+                    Effect {
+                        effect_type: &StatusEffect::NAUSEA,
+                        duration: NAUSEA_DURATION_TICKS,
+                        amplifier: 0,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
+                    crate::plugin::api::events::entity::EffectCause::Unknown,
+                );
             },
         );
     }

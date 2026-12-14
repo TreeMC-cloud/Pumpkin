@@ -6913,7 +6913,7 @@ impl Player {
         &Attributes::WAYPOINT_TRANSMIT_RANGE,
         "minecraft:waypoint_transmit_range_crouch",
         -1.0,
-        ModifierOperation::MultiplyTotal,
+        ModifierOperation::AddMultipliedTotal,
     );
 
     /// The locator bar part of vanilla `updatePlayerAttributes`. Crouching zeroes the transmit
