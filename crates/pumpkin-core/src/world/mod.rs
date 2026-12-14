@@ -2120,6 +2120,7 @@ impl World {
         self.flush_synced_block_events();
         // Scan newly loaded chunks for POIs before the packets, so `/locate poi` finds them.
         self.process_poi_chunks();
+        let pre_elapsed = start.elapsed();
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
         // tick advances time and runs scheduled ticks, and so before any player ticks.
         let t_packets = std::time::Instant::now();
@@ -2127,6 +2128,7 @@ impl World {
             player.process_inbound_packets();
         });
         let packet_elapsed = t_packets.elapsed();
+        let t_env_light = std::time::Instant::now();
         self.update_active_chunks();
         self.tick_environment();
         {
@@ -2159,6 +2161,7 @@ impl World {
         // random ticks and precipitation read light from the last tick's changes. One
         // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
         self.level.light_engine.drain_queued(&self.level);
+        let env_light_elapsed = t_env_light.elapsed();
         let t_chunks = std::time::Instant::now();
         self.tick_chunks();
         let chunk_elapsed = t_chunks.elapsed();
@@ -2401,7 +2404,9 @@ impl World {
         for player in players.iter() {
             player.send_velocity_changes();
         }
+        let t_tracker = std::time::Instant::now();
         self.entity_tracker.update_all(self);
+        let tracker_elapsed = t_tracker.elapsed();
 
         let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
         if self.block_entities.len() < active_chunks.len() {
@@ -2451,11 +2456,13 @@ impl World {
         }
         let block_entity_elapsed = t_be.elapsed();
 
+        let t_chunk_lock = std::time::Instant::now();
         self.level
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .send_change();
+        let chunk_lock_elapsed = t_chunk_lock.elapsed();
 
         if let Some(ref fight_mutex) = self.dragon_fight {
             dragon_fight::DragonFight::tick(fight_mutex, self);
@@ -2464,16 +2471,20 @@ impl World {
         let total_elapsed = start.elapsed();
         if total_elapsed.as_millis() > 200 {
             warn!(
-                "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
+                "Slow Tick [{}ms]: Pre: {:?} | Packets: {:?} | EnvLight: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Tracker: {:?} | BE({}): {:?} | ChunkLock: {:?}",
                 total_elapsed.as_millis(),
+                pre_elapsed,
                 packet_elapsed,
+                env_light_elapsed,
                 chunk_elapsed,
                 player_count,
                 player_elapsed,
                 entity_count,
                 entity_elapsed,
+                tracker_elapsed,
                 block_entity_count,
                 block_entity_elapsed,
+                chunk_lock_elapsed,
             );
         } else if total_elapsed.as_millis() > 50 {
             debug!(
