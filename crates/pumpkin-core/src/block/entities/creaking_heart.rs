@@ -125,7 +125,7 @@ impl CreakingHeartBlockEntity {
     }
 
     fn tear_down_entity(entity: &dyn EntityBase) {
-        if let Some(creaking) = entity.as_any().downcast_ref::<CreakingEntity>() {
+        if let Some(creaking) = entity.cast_any().downcast_ref::<CreakingEntity>() {
             creaking.set_tearing_down();
         }
     }

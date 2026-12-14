@@ -7,8 +7,9 @@ use pumpkin_data::{
     tag::{self, Taggable},
 };
 use pumpkin_macros::pumpkin_block;
-use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
-use crate::entity::EntityBase;
+use pumpkin_util::math::boundingbox::BoundingBox;
+use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector3::Vector3;
 use crate::world::World;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockAccessor;
