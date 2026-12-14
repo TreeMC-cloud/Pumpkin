@@ -402,13 +402,51 @@ impl HopperBlockEntity {
         Self::put_back(source, slot, one_item).map_or(Ok(false), Err)
     }
 
-    pub(crate) fn try_move_items(&self, state: HopperLikeProperties, world: &Arc<World>) {
+    fn try_move_items(&self, state: HopperLikeProperties, world: &Arc<World>) {
+        self.try_move_items_with(state, world, || self.suck_in_items(world));
+    }
+
+    pub(crate) fn try_suck_colliding_item(
+        &self,
+        state: HopperLikeProperties,
+        world: &Arc<World>,
+        item_entity: &ItemEntity,
+    ) {
+        self.try_move_items_with(state, world, || {
+            let (is_empty, item_id) = {
+                let stack = item_entity
+                    .get_item_stack()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (stack.is_empty(), stack.item.registry_key)
+            };
+            if is_empty
+                || world.cancelled_by_plugin(|| {
+                    InventoryPickupItemEvent::new(
+                        self.position,
+                        item_entity.get_entity().entity_id,
+                        item_id.to_string(),
+                    )
+                })
+            {
+                return false;
+            }
+            Self::pickup_item_entity(self, item_entity)
+        });
+    }
+
+    fn try_move_items_with(
+        &self,
+        state: HopperLikeProperties,
+        world: &Arc<World>,
+        suck: impl FnOnce() -> bool,
+    ) {
         // Emptiness before the cooldown check, so a just inserted item isn't ejected this tick.
         let has_items = !self.is_empty();
         if self.cooldown_time.load(Ordering::Relaxed) <= 0 && state.enabled {
             let mut success = has_items && self.eject_items(world, state.facing);
             if !self.inventory_full() {
-                success |= self.suck_in_items(world);
+                success |= suck();
             }
             if success {
                 // Vanilla `setCooldown(8)`: overrides a cooldown an insert set during this move.

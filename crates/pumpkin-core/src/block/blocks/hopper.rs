@@ -57,9 +57,9 @@ type HopperLikeProperties = pumpkin_data::block_properties::HopperLikeProperties
 // `HopperBlock.entityInside` is handled in `on_entity_collision` via `SUCK_AABB` and `try_move_items`.
 impl BlockBehaviour for HopperBlock {
     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
-        if args.entity.get_item_entity().is_none() {
+        let Some(item_entity) = args.entity.get_item_entity() else {
             return;
-        }
+        };
         let props = HopperLikeProperties::from_state_id(args.state.id);
         if !props.enabled {
             return;
@@ -73,7 +73,7 @@ impl BlockBehaviour for HopperBlock {
         if let Some(block_entity) = args.world.get_block_entity(args.position)
             && let Some(hopper) = block_entity.as_any().downcast_ref::<HopperBlockEntity>()
         {
-            hopper.try_move_items(props, args.world);
+            hopper.try_suck_colliding_item(props, args.world, item_entity);
         }
     }
 

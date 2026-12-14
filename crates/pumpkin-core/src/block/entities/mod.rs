@@ -396,20 +396,53 @@ pub fn can_open_locked_container(
 }
 
 fn lock_matches_item(predicate: &NbtCompound, stack: &ItemStack) -> bool {
-    if let Some(items) = predicate.get_string("items") {
-        let key = items.strip_prefix("minecraft:").unwrap_or(items);
-        if stack.item.registry_key != key {
-            return false;
-        }
-    }
-    if let Some(components) = predicate.get_compound("components")
-        && let Some(expected_name) = components.get_string("minecraft:custom_name")
-    {
-        let Some(actual) = stack.get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>() else {
-            return false;
-        };
-        if actual.name.clone().get_text() != expected_name {
-            return false;
+    for (key, value) in &predicate.child_tags {
+        match key.as_str() {
+            "items" => match value {
+                pumpkin_nbt::tag::NbtTag::String(s) => {
+                    let expected = s.strip_prefix("minecraft:").unwrap_or(s);
+                    if stack.item.registry_key != expected {
+                        return false;
+                    }
+                }
+                pumpkin_nbt::tag::NbtTag::List(list) => {
+                    let matched = list.iter().any(|entry| {
+                        entry.extract_string().is_some_and(|s| {
+                            stack.item.registry_key == s.strip_prefix("minecraft:").unwrap_or(s)
+                        })
+                    });
+                    if !matched {
+                        return false;
+                    }
+                }
+                _ => return false,
+            },
+            "components" => {
+                let Some(components) = value.extract_compound() else {
+                    return false;
+                };
+                for (ckey, cval) in &components.child_tags {
+                    match ckey.as_str() {
+                        "minecraft:custom_name" | "custom_name" => {
+                            let Some(expected) =
+                                pumpkin_data::data_component_impl::CustomNameImpl::read_data(cval)
+                            else {
+                                return false;
+                            };
+                            let Some(actual) = stack
+                                .get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
+                            else {
+                                return false;
+                            };
+                            if actual.name.clone().get_text() != expected.name.get_text() {
+                                return false;
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+            _ => return false,
         }
     }
     true
