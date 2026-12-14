@@ -225,14 +225,47 @@ impl TrackedEntity {
             .contains_key(uuid)
     }
 
+    fn effective_update_interval(&self, entity: &Entity) -> u32 {
+        let base = self.update_interval.max(1);
+        if self.entity.get_living_entity().is_none()
+            || entity.entity_type == &EntityType::PLAYER
+            || entity.entity_type == &EntityType::ENDER_DRAGON
+            || entity.entity_type == &EntityType::WITHER
+            || entity.entity_type == &EntityType::WARDEN
+            || self.entity.is_passenger()
+            || !entity
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        {
+            return base;
+        }
+        let pos = entity.pos.load();
+        let min_dist_sq = self
+            .seen_by
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .filter(|v| !v.forgotten.load(Relaxed))
+            .map(|v| (v.player.get_entity().pos.load() - pos).length_squared())
+            .reduce(f64::min);
+        if min_dist_sq.is_some_and(|d| d > 32.0 * 32.0) {
+            base.saturating_mul(2)
+        } else {
+            base
+        }
+    }
+
     /// Vanilla `ServerEntity.sendChanges`. Non-player entities only.
     pub fn send_changes(&self, world: &World) {
         let entity = self.entity.get_entity();
         self.send_bedrock_move(entity, world);
         let tick = self.tick_count.fetch_add(1, Relaxed);
         let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
+        let effective_interval = self.effective_update_interval(entity);
         // Head yaw stays live every tick, only position/rotation sync is throttled.
-        if tick.is_multiple_of(self.update_interval.max(1))
+        if tick.is_multiple_of(effective_interval)
             || needs_sync
             || entity.synched_data.is_dirty()
         {
@@ -287,7 +320,7 @@ impl TrackedEntity {
         // `update_interval` and non-living entities skip `CHeadRot` completely.
         // Bedrock watchers get head yaw from `send_bedrock_move` (`MoveActorDelta` HAS_HEAD_YAW).
         let is_player = entity.entity_type == &EntityType::PLAYER;
-        if (is_player || tick.is_multiple_of(self.update_interval.max(1)) || needs_sync)
+        if (is_player || tick.is_multiple_of(effective_interval) || needs_sync)
             && self.entity.get_living_entity().is_some()
         {
             let head_yaw = pack_degrees(entity.head_yaw.load());
