@@ -70,7 +70,7 @@ impl PistonBlock {
             pumpkin_data::block_state::PistonBehavior::PushOnly => return dir == piston_dir,
             _ => {}
         }
-        state.block_entity_type == u16::MAX
+        block.block_entity_type == u16::MAX
     }
 }
 
