@@ -127,7 +127,7 @@ impl BeaconBlockEntity {
         for y in (self.position.0.y + 1)..=max_y {
             let check_pos = BlockPos::new(self.position.0.x, y, self.position.0.z);
             let (block, state) = world.get_block_and_state(&check_pos);
-            if block != &pumpkin_data::Block::BEDROCK && state.is_solid_block() && state.is_opaque() {
+            if block != &pumpkin_data::Block::BEDROCK && state.is_solid_block() && state.opacity >= 15 {
                 return false;
             }
         }
@@ -257,24 +257,6 @@ impl BlockEntity for BeaconBlockEntity {
         self.position
     }
 
-    fn tick(&self, world: &Arc<World>) {
-        if world.get_world_age() % 80 != 0 {
-            return;
-        }
-        let levels = if self.has_clear_beam(world) {
-            self.update_base(world)
-        } else {
-            0
-        };
-        let prev = self.levels.swap(levels, Ordering::Relaxed);
-        if prev != levels {
-            self.mark_dirty();
-        }
-        if levels > 0 {
-            self.apply_effects(world, levels);
-        }
-    }
-
     fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
     where
         Self: Sized,
@@ -377,7 +359,11 @@ impl BlockEntity for BeaconBlockEntity {
     fn tick(&self, world: &Arc<World>) {
         // Check properties every 80 ticks matching Java
         if world.get_time_of_day() % 80 == 0 {
-            let levels = self.update_base(world);
+            let levels = if self.has_clear_beam(world) {
+                self.update_base(world)
+            } else {
+                0
+            };
             self.levels.store(levels, Ordering::Relaxed);
 
             if levels > 0 {

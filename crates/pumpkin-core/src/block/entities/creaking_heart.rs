@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::block_properties::{
-    CreakingHeartLikeProperties, CreakingHeartState, ResinClumpLikeProperties,
+    CreakingHeartLikeProperties, CreakingHeartState, SculkVeinLikeProperties,
 };
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -324,9 +324,9 @@ impl CreakingHeartBlockEntity {
                 }
                 let attach_face = dir.opposite();
                 let mut clump_props = if block == &Block::RESIN_CLUMP {
-                    ResinClumpLikeProperties::from_state_id(state_id)
+                    SculkVeinLikeProperties::from_state_id(state_id)
                 } else if state_id.to_state().is_air() {
-                    ResinClumpLikeProperties::default(&Block::RESIN_CLUMP)
+                    SculkVeinLikeProperties::default(&Block::RESIN_CLUMP)
                 } else {
                     continue;
                 };
@@ -345,7 +345,7 @@ impl CreakingHeartBlockEntity {
     }
 }
 
-fn set_resin_face(props: &mut ResinClumpLikeProperties, face: BlockDirection) -> bool {
+fn set_resin_face(props: &mut SculkVeinLikeProperties, face: BlockDirection) -> bool {
     let slot = match face {
         BlockDirection::North => &mut props.north,
         BlockDirection::South => &mut props.south,
