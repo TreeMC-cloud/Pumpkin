@@ -382,5 +382,6 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:piglin_parity", piglin::test_piglin_parity);
         register_test_function("pumpkin:zoglin_parity", zoglin::test_zoglin_parity);
         register_test_function("pumpkin:piglin_brute_attacks_wither_skeleton", piglin::test_piglin_brute_attacks_wither_skeleton);
+        register_test_function("pumpkin:zoglin_parity", zoglin::test_zoglin_parity);
     });
 }

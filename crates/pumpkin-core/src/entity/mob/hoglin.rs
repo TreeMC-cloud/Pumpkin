@@ -5,23 +5,18 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
-use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::potion::Effect;
-use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_data::tag::{self, Taggable};
-use pumpkin_data::{Block, BlockState};
+use pumpkin_data::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Difficulty;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
-use crate::entity::ai::goal::{Controls, Goal};
-use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::mob::abstract_piglin::NAUSEA_DURATION_TICKS;
 use crate::entity::mob::conversion::{self, ConversionParams};
 use crate::entity::mob::hoglin_base;
-use crate::entity::mob::spawn::{SpawnGroupData, SpawnRuleLevel};
+use crate::entity::mob::spawn::SpawnGroupData;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob},
@@ -228,10 +223,7 @@ impl HoglinEntity {
     }
 
     fn convert_to_zoglin(&self) {
-        let world = self.mob_entity.living_entity.entity.world.load();
-        if world.level_info.load().difficulty != Difficulty::Peaceful {
-            self.make_sound(Sound::EntityHoglinConvertedToZombified);
-        }
+        self.make_sound(Sound::EntityHoglinConvertedToZombified);
         conversion::convert_to(
             self,
             &EntityType::ZOGLIN,
@@ -378,10 +370,10 @@ impl Mob for HoglinEntity {
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
-        let entity = &self.mob_entity.living_entity.entity;
-        if !entity.is_alive() {
+        if !self.mob_entity.living_entity.is_alive() {
             return;
         }
+        let entity = &self.mob_entity.living_entity.entity;
 
         let world = entity.world.load();
         if self.is_converting(&world) {
