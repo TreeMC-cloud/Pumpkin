@@ -387,9 +387,8 @@ pub fn try_move(world: &Arc<World>, _block: &Block, block_pos: &BlockPos) {
                 let Some(piston) = entity.as_any().downcast_ref::<PistonBlockEntity>() else {
                     return;
                 };
-                if piston.extending && piston.current_progress.load() < 0.5
-                // TODO: more stuff...
-                {
+                // Vanilla `PistonBaseBlock.checkIfExtend` checks `getProgress(0.0F)` (`last_progress`).
+                if piston.extending && piston.last_progress.load() < 0.5 {
                     // Piston reduced too quickly, if its a stick piston no blocks will be dragged
                     r#type = 2;
                 }
