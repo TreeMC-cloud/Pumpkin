@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
@@ -8,7 +9,7 @@ use pumpkin_data::potion::Effect;
 use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
 
 use crate::entity::ai::behavior::hunting;
-use crate::entity::effect::add_effect_to_players_around;
+use crate::entity::effects::add_effect_to_players_around;
 use crate::entity::mob::guardian::{GUARDIAN_HUNTS, GuardianAttackGoal};
 use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
@@ -81,15 +82,7 @@ impl Mob for ElderGuardianEntity {
         }
 
         if (entity.tick_count.load(Ordering::Relaxed) + entity.entity_id) % EFFECT_INTERVAL == 0 {
-            let mining_fatigue = Effect {
-                effect_type: &StatusEffect::MINING_FATIGUE,
-                duration: 6000,
-                amplifier: 2,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            };
+            let mining_fatigue = Effect::new(&StatusEffect::MINING_FATIGUE, 6000, 2);
             let players = add_effect_to_players_around(
                 &entity.world.load(),
                 Some(self),
@@ -97,6 +90,7 @@ impl Mob for ElderGuardianEntity {
                 EFFECT_RADIUS,
                 &mining_fatigue,
                 EFFECT_INTERVAL,
+                EffectCause::Mob(EffectMobCause::Area),
             );
             let packet = CGameEvent::new(
                 GameEvent::PlayElderGuardianMobAppearance,

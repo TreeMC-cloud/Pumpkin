@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::{
     Arc,
     atomic::{AtomicI32, Ordering::Relaxed},
@@ -382,9 +383,10 @@ impl Goal for UseSpellGoal {
         match self.spell {
             Spell::Mirror => {
                 // The Java client renders and moves the four images of the invisible entity.
-                mob.get_mob_entity()
-                    .living_entity
-                    .add_effect(spell_effect(&StatusEffect::INVISIBILITY, 1200));
+                mob.get_mob_entity().living_entity.add_effect(
+                    spell_effect(&StatusEffect::INVISIBILITY, 1200),
+                    EffectCause::Mob(EffectMobCause::Illusion),
+                );
             }
             Spell::Blindness { .. } => {
                 if let Some(target) = mob.get_mob_entity().get_target()
@@ -393,6 +395,7 @@ impl Goal for UseSpellGoal {
                     living.add_effect_with_source(
                         spell_effect(&StatusEffect::BLINDNESS, 400),
                         Some(mob),
+                        EffectCause::Mob(EffectMobCause::Illusion),
                     );
                 }
             }
@@ -402,13 +405,5 @@ impl Goal for UseSpellGoal {
 }
 
 const fn spell_effect(effect_type: &'static StatusEffect, duration: i32) -> Effect {
-    Effect {
-        effect_type,
-        duration,
-        amplifier: 0,
-        ambient: false,
-        show_particles: true,
-        show_icon: true,
-        blend: false,
-    }
+    Effect::new(effect_type, duration, 0)
 }
