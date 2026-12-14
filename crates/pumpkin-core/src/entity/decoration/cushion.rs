@@ -286,6 +286,14 @@ impl EntityBase for CushionEntity {
     fn cast_any(&self) -> &dyn std::any::Any {
         self
     }
+
+    fn on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {
+        self.entity.world.load().play_sound(
+            Sound::EntityCushionGetUp,
+            SoundCategory::Blocks,
+            &self.entity.pos.load(),
+        );
+    }
 }
 
 #[cfg(test)]

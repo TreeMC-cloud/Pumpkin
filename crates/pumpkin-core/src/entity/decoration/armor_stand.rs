@@ -215,7 +215,39 @@ impl ArmorStandEntity {
             .load()
             .drop_stack(&entity.block_pos.load(), armor_stand_item);
 
+        self.drop_equipment();
         Self::on_break(entity);
+    }
+
+    fn drop_equipment(&self) {
+        let slots = [
+            EquipmentSlot::MAIN_HAND,
+            EquipmentSlot::OFF_HAND,
+            EquipmentSlot::FEET,
+            EquipmentSlot::LEGS,
+            EquipmentSlot::CHEST,
+            EquipmentSlot::HEAD,
+        ];
+        let mut drops = Vec::new();
+        {
+            let mut equipment = self
+                .living_entity
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for slot in &slots {
+                let stack = equipment.put(slot, ItemStack::EMPTY.clone());
+                if !stack.is_empty() {
+                    drops.push(stack);
+                }
+            }
+        }
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        let block_pos = entity.block_pos.load();
+        for stack in drops {
+            world.drop_stack(&block_pos, stack);
+        }
     }
 
     fn on_break(entity: &Entity) {
@@ -225,8 +257,6 @@ impl ArmorStandEntity {
             SoundCategory::Neutral,
             &entity.pos.load(),
         );
-
-        // TODO: Implement equipment slots and make them drop all of their stored items.
     }
 
     /// Spawns break particles at the armor stand's position.

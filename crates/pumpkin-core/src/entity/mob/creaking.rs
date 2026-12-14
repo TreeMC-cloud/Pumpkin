@@ -451,7 +451,6 @@ impl Mob for CreakingEntity {
                     1.0,
                 );
             } else {
-                self.mob_entity.stop_in_place();
                 world.play_sound_fine(
                     Sound::EntityCreakingFreeze,
                     SoundCategory::Hostile,
@@ -461,6 +460,9 @@ impl Mob for CreakingEntity {
                 );
             }
             self.set_can_move(now_can_move);
+        }
+        if !now_can_move {
+            self.mob_entity.stop_in_place();
         }
 
         // Home Creaking Heart check
