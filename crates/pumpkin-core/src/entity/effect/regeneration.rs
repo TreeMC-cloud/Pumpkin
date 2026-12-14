@@ -1,14 +1,17 @@
-use crate::entity::effects::{MobEffect, strength};
+use crate::entity::effect::MobEffect;
 use crate::entity::living::LivingEntity;
-
-/// Ticks between heals at level I.
-const HEAL_INTERVAL: i32 = 50;
 
 pub struct RegenerationMobEffect;
 
 impl MobEffect for RegenerationMobEffect {
     fn should_apply_effect_tick(&self, tick_count: i32, amplifier: u8) -> bool {
-        strength::acts_every(HEAL_INTERVAL, amplifier, tick_count)
+        // Java's `50 >> amplification` masks the shift to 5 bits, like `wrapping_shr`.
+        let interval = 50i32.wrapping_shr(u32::from(amplifier));
+        if interval > 0 {
+            tick_count % interval == 0
+        } else {
+            true
+        }
     }
 
     fn apply_effect_tick(&self, living: &LivingEntity, _amplifier: u8) -> bool {

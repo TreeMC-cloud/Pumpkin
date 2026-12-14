@@ -1,5 +1,4 @@
 use crate::block::{GetStateForNeighborUpdateArgs, blocks::plant::PlantBlockBase};
-use crate::plugin::api::events::entity::{EffectBlockCause, EffectCause};
 use pumpkin_data::BlockStateId;
 use pumpkin_data::{
     damage::DamageType,
@@ -17,7 +16,15 @@ pub struct WitherRoseBlock;
 impl WitherRoseBlock {
     #[must_use]
     pub const fn bee_interaction_effect() -> pumpkin_data::potion::Effect {
-        pumpkin_data::potion::Effect::new(&StatusEffect::WITHER, 40, 0).blend()
+        pumpkin_data::potion::Effect {
+            effect_type: &StatusEffect::WITHER,
+            duration: 40,
+            amplifier: 0,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: true,
+        }
     }
 }
 
@@ -34,10 +41,7 @@ impl BlockBehaviour for WitherRoseBlock {
                 && living_entity.entity.entity_type != &EntityType::WITHER_SKELETON
                 && args.entity.damage(args.entity, 1.0, DamageType::WITHER)
             {
-                living_entity.add_effect(
-                    Self::bee_interaction_effect(),
-                    EffectCause::Block(EffectBlockCause::Contact),
-                );
+                living_entity.add_effect(Self::bee_interaction_effect());
             }
         }
     }

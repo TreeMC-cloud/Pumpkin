@@ -1150,10 +1150,6 @@ impl CleanupEvent for wit_event::EntityPotionEffectEvent {
     fn cleanup_event(&self, _state: &mut PluginHostState) {}
 }
 
-impl CleanupEvent for wit_event::EntityAttributeChangeEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
-}
-
 impl CleanupEvent for wit_event::EntitySpellCastEvent {
     fn cleanup_event(&self, _state: &mut PluginHostState) {}
 }

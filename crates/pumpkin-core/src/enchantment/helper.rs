@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use crate::enchantment::effects::{DamageEntity, EnchantmentEntityEffectExt};
-use crate::entity::attributes::attribute_modifier_slot_matches;
-use crate::entity::living::LivingEntity;
+use crate::entity::living::{LivingEntity, attribute_modifier_slot_matches};
 use crate::entity::player::Player;
 use crate::entity::projectile::arrow::ArrowEntity;
 use crate::entity::{Entity, EntityBase};
@@ -31,6 +30,7 @@ impl EnchantmentHelper {
         enchantment: &'static Enchantment,
         caller: &dyn crate::entity::EntityBase,
     ) -> i32 {
+        use crate::entity::living::attribute_modifier_slot_matches;
         use pumpkin_data::data_component_impl::EquipmentSlot;
         use pumpkin_inventory::Inventory;
         let Some(living) = caller.get_living_entity() else {

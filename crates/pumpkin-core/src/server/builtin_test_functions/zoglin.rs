@@ -185,11 +185,7 @@ pub(super) async fn test_zoglin_parity(test: GameTestContext) -> GameTestResult<
     if let Some(cow) = world.get_entity_by_id(cow_id)
         && let Some(cow_living) = cow.get_living_entity()
     {
-        cow_living.set_attribute_base(
-            &Attributes::MAX_HEALTH,
-            100.0,
-            crate::plugin::api::events::entity::AttributeCause::Unknown,
-        );
+        cow_living.set_attribute_base(&Attributes::MAX_HEALTH, 100.0);
         cow_living.set_health(100.0);
     }
     let initial_cow_health = 100.0;

@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::{EffectCause, EffectItemCause, EffectMobCause};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering},
@@ -567,9 +566,16 @@ impl Mob for BeeEntity {
             };
             if seconds > 0 {
                 target.add_effect_with_source(
-                    Effect::new(&StatusEffect::POISON, seconds * 20, 0),
+                    Effect {
+                        effect_type: &StatusEffect::POISON,
+                        duration: seconds * 20,
+                        amplifier: 0,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
                     Some(self),
-                    EffectCause::Mob(EffectMobCause::Attack),
                 );
             }
         }
@@ -608,9 +614,7 @@ impl Mob for BeeEntity {
             && let Some(effect) = effect
         {
             item_stack.decrement_unless_creative(player.gamemode.load(), 1);
-            self.mob_entity
-                .living_entity
-                .add_effect(effect, EffectCause::Item(EffectItemCause::Food));
+            self.mob_entity.living_entity.add_effect(effect);
             return true;
         }
         self.animal_interact(player, item_stack)

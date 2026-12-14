@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -49,11 +48,9 @@ impl SlimeEntity {
 
     pub fn set_size(&self, size: i32, update_health: bool) {
         let actual_size = cube_mob::set_cube_mob_size(self, size, update_health);
-        self.entity.living_entity.set_attribute_base(
-            &Attributes::ATTACK_DAMAGE,
-            f64::from(actual_size),
-            AttributeCause::Mob(AttributeMobCause::Behavior),
-        );
+        self.entity
+            .living_entity
+            .set_attribute_base(&Attributes::ATTACK_DAMAGE, f64::from(actual_size));
     }
 
     pub fn check_slime_spawn_rules(

@@ -7,9 +7,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
-use crate::plugin::api::events::entity::AttributeCause;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
@@ -149,14 +147,12 @@ impl CommandExecutor for BaseSetExecutor {
             ));
         }
 
-        if !living.set_attribute_base(&attribute, value, AttributeCause::Command) {
-            return Ok(0);
-        }
-        // A plugin may have changed the value: report the one set.
-        let value = living.get_attribute_base(&attribute);
+        living.set_attribute_base(&attribute, value);
+        crate::entity::attributes::send_attribute_updates_for_living(
+            living,
+            vec![attribute.clone()],
+        );
 
-        // TODO: vanilla `AttributeCommand` sends every success with `broadcast = false`; the
-        // set, reset, add and remove paths here broadcast to operators.
         context.source.send_feedback(
             TextComponent::translate_cross(
                 translation::java::COMMANDS_ATTRIBUTE_BASE_VALUE_SET_SUCCESS,
@@ -170,8 +166,7 @@ impl CommandExecutor for BaseSetExecutor {
             true,
         );
 
-        // Vanilla `setAttributeBase` returns 1.
-        Ok(1)
+        Ok(value as i32)
     }
 }
 
@@ -198,13 +193,12 @@ impl CommandExecutor for BaseResetExecutor {
             ));
         }
 
-        // Vanilla `AttributeMap.resetBaseValue`: the entity type's value, not the global one.
-        let default_val = living.default_attribute_base(&attribute);
-        if !living.set_attribute_base(&attribute, default_val, AttributeCause::Command) {
-            return Ok(0);
-        }
-        // A plugin may have changed the value: report the one set.
-        let default_val = living.get_attribute_base(&attribute);
+        let default_val = attribute.default_value;
+        living.set_attribute_base(&attribute, default_val);
+        crate::entity::attributes::send_attribute_updates_for_living(
+            living,
+            vec![attribute.clone()],
+        );
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -219,8 +213,7 @@ impl CommandExecutor for BaseResetExecutor {
             true,
         );
 
-        // Vanilla `resetAttributeBase` returns 1.
-        Ok(1)
+        Ok(default_val as i32)
     }
 }
 
@@ -239,38 +232,39 @@ impl CommandExecutor for ModifierAddExecutor {
         let modifier_id = IdStringArgumentType::get(context, ARG_ID)?.to_owned();
         let value = DoubleArgumentType::get(context, ARG_VALUE)?;
 
-        let has_attr = living
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&attribute.id);
-        if !has_attr {
-            return Err(NO_ATTRIBUTE_ERROR.create_without_context(
-                target.get_name(),
-                TextComponent::translate(attribute_translation_key(&attribute), []),
-            ));
-        }
-        if living
-            .get_attribute_modifier(&attribute, &modifier_id)
-            .is_some()
-        {
-            return Err(MODIFIER_ALREADY_PRESENT_ERROR.create_without_context(
-                TextComponent::text(modifier_id),
-                TextComponent::translate(attribute_translation_key(&attribute), []),
-                target.get_name(),
-            ));
-        }
-        if !living.add_permanent_attribute_modifier(
-            &attribute,
-            Modifier {
-                id: modifier_id.clone().into(),
-                amount: value,
-                operation: self.operation,
-            },
-            AttributeCause::Command,
-        ) {
-            return Ok(0);
-        }
+        let res = {
+            let mut map = living
+                .attributes
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let inst = map.get_mut(&attribute.id).ok_or_else(|| {
+                NO_ATTRIBUTE_ERROR.create_without_context(
+                    target.get_name(),
+                    TextComponent::translate(attribute_translation_key(&attribute), []),
+                )
+            })?;
+
+            if inst.modifiers.iter().any(|m| m.id == modifier_id) {
+                Err(MODIFIER_ALREADY_PRESENT_ERROR.create_without_context(
+                    TextComponent::text(modifier_id.clone()),
+                    TextComponent::translate(attribute_translation_key(&attribute), []),
+                    target.get_name(),
+                ))
+            } else {
+                inst.add_or_replace_permanent_modifier(crate::entity::attributes::Modifier {
+                    id: modifier_id.clone(),
+                    amount: value,
+                    operation: self.operation,
+                });
+                Ok(())
+            }
+        };
+        res?;
+
+        crate::entity::attributes::send_attribute_updates_for_living(
+            living,
+            vec![attribute.clone()],
+        );
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -301,30 +295,38 @@ impl CommandExecutor for ModifierRemoveExecutor {
         let attribute = AttributeArgumentType::get(context, ARG_ATTRIBUTE)?;
         let modifier_id = IdStringArgumentType::get(context, ARG_ID)?.to_owned();
 
-        let has_attr = living
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&attribute.id);
-        if !has_attr {
-            return Err(NO_ATTRIBUTE_ERROR.create_without_context(
-                target.get_name(),
-                TextComponent::translate(attribute_translation_key(&attribute), []),
-            ));
-        }
-        if living
-            .get_attribute_modifier(&attribute, &modifier_id)
-            .is_none()
-        {
-            return Err(NO_MODIFIER_ERROR.create_without_context(
-                TextComponent::translate(attribute_translation_key(&attribute), []),
-                target.get_name(),
-                TextComponent::text(modifier_id),
-            ));
-        }
-        if !living.remove_attribute_modifier(&attribute, &modifier_id, AttributeCause::Command) {
-            return Ok(0);
-        }
+        let res = {
+            let mut map = living
+                .attributes
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let inst = map.get_mut(&attribute.id).ok_or_else(|| {
+                NO_ATTRIBUTE_ERROR.create_without_context(
+                    target.get_name(),
+                    TextComponent::translate(attribute_translation_key(&attribute), []),
+                )
+            })?;
+
+            inst.modifiers
+                .iter()
+                .find(|m| m.id == modifier_id)
+                .ok_or_else(|| {
+                    NO_MODIFIER_ERROR.create_without_context(
+                        TextComponent::translate(attribute_translation_key(&attribute), []),
+                        target.get_name(),
+                        TextComponent::text(modifier_id.clone()),
+                    )
+                })?;
+
+            inst.remove_modifier(&modifier_id);
+            Ok(())
+        };
+        res?;
+
+        crate::entity::attributes::send_attribute_updates_for_living(
+            living,
+            vec![attribute.clone()],
+        );
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -370,7 +372,7 @@ impl CommandExecutor for ModifierGetExecutor {
             let modifier = inst
                 .modifiers
                 .iter()
-                .find(|m| *m.id == *modifier_id)
+                .find(|m| m.id == modifier_id)
                 .ok_or_else(|| {
                     NO_MODIFIER_ERROR.create_without_context(
                         TextComponent::translate(attribute_translation_key(&attribute), []),
@@ -458,18 +460,17 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                                         argument(ARG_VALUE, DoubleArgumentType::any())
                                             .then(literal("add_value").executes(
                                                 ModifierAddExecutor {
-                                                    operation: ModifierOperation::AddValue,
+                                                    operation: ModifierOperation::Add,
                                                 },
                                             ))
                                             .then(literal("add_multiplied_base").executes(
                                                 ModifierAddExecutor {
-                                                    operation: ModifierOperation::AddMultipliedBase,
+                                                    operation: ModifierOperation::MultiplyBase,
                                                 },
                                             ))
                                             .then(literal("add_multiplied_total").executes(
                                                 ModifierAddExecutor {
-                                                    operation:
-                                                        ModifierOperation::AddMultipliedTotal,
+                                                    operation: ModifierOperation::MultiplyTotal,
                                                 },
                                             )),
                                     ),

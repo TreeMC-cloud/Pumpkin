@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::{AttributeCause, EffectCause};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -138,10 +137,15 @@ pub(super) async fn test_slime_splits_into_named_halves(
     let name = TextComponent::text("Splitter");
     slime.set_custom_name(name.clone());
     if let Some(living) = slime.get_living_entity() {
-        living.add_effect(
-            Effect::new(&StatusEffect::SPEED, 1200, 0),
-            EffectCause::Unknown,
-        );
+        living.add_effect(Effect {
+            effect_type: &StatusEffect::SPEED,
+            duration: 1200,
+            amplifier: 0,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        });
     }
     let parent_id = slime.get_entity().entity_id;
 
@@ -246,7 +250,7 @@ pub(super) async fn test_slime_scales_in_place(test: GameTestContext) -> GameTes
             let slime = scaled.clone();
             async move {
                 if let Some(living) = slime.get_living_entity() {
-                    living.set_attribute_base(&Attributes::SCALE, 4.0, AttributeCause::Unknown);
+                    living.set_attribute_base(&Attributes::SCALE, 4.0);
                 }
                 Ok(())
             }

@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::{EffectBlockCause, EffectCause};
 use std::sync::{
     Arc,
     atomic::{AtomicI32, Ordering},
@@ -165,10 +164,15 @@ impl PotentSulfurBlockEntity {
                     max_dist_sq,
                 )
             {
-                player.add_effect(
-                    Effect::new(&StatusEffect::NAUSEA, NOXIOUS_GAS_EFFECT_DURATION, 0).ambient(),
-                    EffectCause::Block(EffectBlockCause::Contact),
-                );
+                player.add_effect(Effect {
+                    effect_type: &StatusEffect::NAUSEA,
+                    duration: NOXIOUS_GAS_EFFECT_DURATION,
+                    amplifier: 0,
+                    ambient: true,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                });
             }
         }
 
@@ -177,10 +181,15 @@ impl PotentSulfurBlockEntity {
                 && !entity.is_spectator()
                 && Self::is_affected_by_noxious_gas(world, living, source_center, max_dist_sq)
             {
-                living.add_effect(
-                    Effect::new(&StatusEffect::NAUSEA, NOXIOUS_GAS_EFFECT_DURATION, 0).ambient(),
-                    EffectCause::Block(EffectBlockCause::Contact),
-                );
+                living.add_effect(Effect {
+                    effect_type: &StatusEffect::NAUSEA,
+                    duration: NOXIOUS_GAS_EFFECT_DURATION,
+                    amplifier: 0,
+                    ambient: true,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                });
             }
         }
     }

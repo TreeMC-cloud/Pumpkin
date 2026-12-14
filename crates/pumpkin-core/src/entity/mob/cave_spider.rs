@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -95,9 +94,16 @@ impl Mob for CaveSpiderEntity {
             };
             if duration > 0 {
                 living.add_effect_with_source(
-                    Effect::new(&StatusEffect::POISON, duration, 0),
+                    Effect {
+                        effect_type: &StatusEffect::POISON,
+                        duration,
+                        amplifier: 0,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
                     Some(self),
-                    EffectCause::Mob(EffectMobCause::Attack),
                 );
             }
         }

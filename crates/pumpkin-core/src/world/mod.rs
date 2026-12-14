@@ -68,7 +68,6 @@ use crate::{
     error::PumpkinError,
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     plugin::{
-        api::events::entity::EffectCause,
         block::block_break::BlockBreakEvent,
         player::{
             player_change_world::PlayerChangeWorldEvent, player_join::PlayerJoinEvent,
@@ -154,7 +153,9 @@ use pumpkin_protocol::{
 };
 use pumpkin_protocol::{
     codec::item_stack_seralizer::ItemStackSerializer,
-    java::client::play::{CBlockEvent, CParticle, CSetEquipment},
+    java::client::play::{
+        CBlockEvent, CParticle, CRemoveMobEffect, CSetEquipment, CUpdateMobEffect,
+    },
 };
 use pumpkin_util::resource_location::ResourceLocation;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
@@ -209,6 +210,7 @@ use crate::plugin::api::events::{Cancellable, Payload};
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::player_touch::{pickup_body, touch_entities};
 use pumpkin_config::lighting::LightingEngineConfig;
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurface};
 use uuid::Uuid;
 use weather::Weather;
@@ -487,26 +489,6 @@ impl World {
             .await
     }
 
-    /// The world's persistent custom data, empty when missing or unreadable.
-    fn read_custom_data(level: &Level) -> NbtCompound {
-        let custom_data_path = level
-            .level_folder
-            .root_folder
-            .join("pumpkin_custom_data.nbt");
-        if custom_data_path.exists()
-            && let Ok(bytes) = std::fs::read(&custom_data_path)
-            && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(
-                &mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut std::io::Cursor::new(
-                    bytes,
-                )),
-            )
-        {
-            nbt.root_tag
-        } else {
-            NbtCompound::new()
-        }
-    }
-
     #[must_use]
     pub fn load(
         level: Arc<Level>,
@@ -525,7 +507,21 @@ impl World {
         let dragon_fight = (dimension.minecraft_name == Dimension::THE_END.minecraft_name)
             .then(|| std::sync::Mutex::new(dragon_fight::DragonFight::new()));
 
-        let custom_data = Self::read_custom_data(&level);
+        let custom_data = std::fs::read(
+            level
+                .level_folder
+                .root_folder
+                .join("pumpkin_custom_data.nbt"),
+        )
+        .ok()
+        .and_then(|bytes| {
+            let mut reader = std::io::Cursor::new(bytes);
+            pumpkin_nbt::Nbt::read_unnamed(&mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+                &mut reader,
+            ))
+            .ok()
+        })
+        .map_or_else(NbtCompound::new, |nbt| nbt.root_tag);
 
         let scoreboard = server.upgrade().map_or_else(Arc::default, |server| {
             let _ = level.rt_handle.set(server.runtime.clone());
@@ -1183,6 +1179,58 @@ impl World {
         bedrock_status: ActorEventID,
     ) {
         self.broadcast_entity_event(entity, java_status, bedrock_status);
+    }
+
+    pub fn send_remove_mob_effect(&self, entity: &Entity, effect_type: &'static StatusEffect) {
+        let je_packet =
+            CRemoveMobEffect::new(entity.entity_id.into(), VarInt(i32::from(effect_type.id)));
+
+        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
+            target_runtime_id: VarULong(entity.entity_id as u64),
+            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_REMOVE,
+            effect_id: VarInt(effect_type.to_bedrock_id()),
+            effect_amplifier: VarInt(0),
+            show_particles: false,
+            effect_duration_ticks: VarInt(0),
+            tick: VarULong(0),
+            ambient: false,
+        };
+        self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
+    }
+
+    // TODO: unused; use `effect::effect_update_packets` or remove it.
+    pub fn send_add_mob_effect(&self, entity: &Entity, effect: &pumpkin_data::potion::Effect) {
+        let mut flags: i8 = 0;
+        if effect.ambient {
+            flags |= 0x01;
+        }
+        if effect.show_particles {
+            flags |= 0x02;
+        }
+        if effect.show_icon {
+            flags |= 0x04;
+        }
+
+        let je_packet = CUpdateMobEffect::new(
+            VarInt(entity.entity_id),
+            VarInt(i32::from(effect.effect_type.id)),
+            VarInt(i32::from(effect.amplifier)),
+            VarInt(effect.duration),
+            flags,
+        );
+
+        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
+            target_runtime_id: VarULong(entity.entity_id as u64),
+            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+            effect_id: VarInt(effect.effect_type.to_bedrock_id()),
+            effect_amplifier: VarInt(i32::from(effect.amplifier)),
+            show_particles: effect.show_particles,
+            effect_duration_ticks: VarInt(effect.duration),
+            tick: VarULong(0),
+            ambient: effect.ambient,
+        };
+
+        self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, entity: &Entity, packet: &P) {
@@ -4270,7 +4318,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 3.402_823_5E38,
                         default_value: 0.1,
-                        name: "minecraft:movement".into(),
+                        name: "minecraft:movement".to_string(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4280,7 +4328,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 3.402_823_5E38,
                         default_value: 0.02,
-                        name: "minecraft:underwater_movement".into(),
+                        name: "minecraft:underwater_movement".to_string(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4290,7 +4338,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 1.0,
                         default_value: 0.08,
-                        name: "minecraft:gravity".into(),
+                        name: "minecraft:gravity".to_string(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4300,7 +4348,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 400.0,
                         default_value: 400.0,
-                        name: "minecraft:air".into(),
+                        name: "minecraft:air".to_string(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4310,7 +4358,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 20.0,
                         default_value: 20.0,
-                        name: "minecraft:health".into(),
+                        name: "minecraft:health".to_string(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4320,7 +4368,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 20.0,
                         default_value: 20.0,
-                        name: "minecraft:player.hunger".into(),
+                        name: "minecraft:player.hunger".to_string(),
                         modifiers: Vec::new(),
                     },
                 ],
@@ -4389,8 +4437,7 @@ impl World {
         self.send_player_equipment(&player);
         player
             .living_entity
-            .apply_current_equipment_attribute_modifiers();
-        player.send_active_effects();
+            .send_current_equipment_attribute_modifiers();
 
         // Broadcast metadata to Java players so they can correctly interact with the new player
         let skin_parts = player.config.load().skin_parts;
@@ -4946,7 +4993,7 @@ impl World {
         self.send_player_equipment(player);
         player
             .living_entity
-            .apply_current_equipment_attribute_modifiers();
+            .send_current_equipment_attribute_modifiers();
 
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
@@ -5032,9 +5079,6 @@ impl World {
         // it dropped its entity data; push it again or things like the second skin layer
         // stay hidden until the next change.
         player.get_entity().refresh_synced_data();
-        // It dropped the attributes and effects as well (vanilla `sendActivePlayerEffects`).
-        player.living_entity.sync_all_attributes();
-        player.send_active_effects();
 
         chunker::update_position(player);
         // Update commands
@@ -5177,15 +5221,6 @@ impl World {
             .clone();
 
         let data_kept = u8::from(alive);
-
-        // The dead player is removed as killed (vanilla `removePlayerImmediately`), while it is
-        // still where it died: oozing and weaving act there, not at the respawn point.
-        // Cleared before `PlayerRespawnEvent`, so effects and modifiers its listeners add survive.
-        if !alive {
-            player.living_entity.trigger_on_death_mob_effects();
-            player.living_entity.remove_all_effects(EffectCause::Death);
-            player.living_entity.clear_attribute_modifiers();
-        }
 
         let server = self.server.upgrade();
         let default_world = server
@@ -5428,11 +5463,6 @@ impl World {
         player.get_entity().set_pos(position);
         player.get_entity().set_rotation(yaw, pitch);
         player.get_entity().last_pos.store(position);
-        if !alive {
-            player
-                .living_entity
-                .apply_current_equipment_attribute_modifiers();
-        }
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
 
@@ -5440,7 +5470,7 @@ impl World {
 
         player.hunger_manager.restart();
 
-        // TODO: difficulty, exp bar
+        // TODO: difficulty, exp bar, status effect
 
         // Registered after positioning; a same-dimension respawn keeps its client entities.
         if target_world.uuid == self.uuid {

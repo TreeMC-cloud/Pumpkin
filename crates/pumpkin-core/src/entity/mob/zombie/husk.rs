@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use pumpkin_data::BlockState;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::item_stack::ItemStack;
@@ -123,13 +122,16 @@ impl Mob for HuskEntity {
             let difficulty =
                 RegionalDifficulty::at(&world, self.get_entity().pos.load()).effective_difficulty;
             living.add_effect_with_source(
-                Effect::new(
-                    &StatusEffect::HUNGER,
-                    HUNGER_TICKS_PER_DIFFICULTY * difficulty as i32,
-                    0,
-                ),
+                Effect {
+                    effect_type: &StatusEffect::HUNGER,
+                    duration: HUNGER_TICKS_PER_DIFFICULTY * difficulty as i32,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                },
                 Some(self),
-                EffectCause::Mob(EffectMobCause::Attack),
             );
         }
         true

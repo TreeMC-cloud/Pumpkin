@@ -1,15 +1,19 @@
 use pumpkin_data::damage::DamageType;
 
-use crate::entity::effects::{MobEffect, strength};
+use crate::entity::effect::MobEffect;
 use crate::entity::living::LivingEntity;
-
-const DAMAGE_INTERVAL: i32 = 40;
 
 pub struct WitherMobEffect;
 
 impl MobEffect for WitherMobEffect {
     fn should_apply_effect_tick(&self, tick_count: i32, amplifier: u8) -> bool {
-        strength::acts_every(DAMAGE_INTERVAL, amplifier, tick_count)
+        // Java's `40 >> amplification` masks the shift to 5 bits, like `wrapping_shr`.
+        let interval = 40i32.wrapping_shr(u32::from(amplifier));
+        if interval > 0 {
+            tick_count % interval == 0
+        } else {
+            true
+        }
     }
 
     fn apply_effect_tick(&self, living: &LivingEntity, _amplifier: u8) -> bool {

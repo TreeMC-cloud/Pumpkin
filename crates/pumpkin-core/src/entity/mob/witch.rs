@@ -1,5 +1,3 @@
-use crate::item::potion::PotionApplicationSource;
-use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -27,7 +25,7 @@ use crate::entity::{
         look_at_entity::LookAtEntityGoal, ranged_attack::RangedAttackGoal, revenge::RevengeGoal,
         swim::SwimGoal, to_goal_ticks, wander_around::WanderAroundGoal,
     },
-    attributes::{ModifierOperation, ModifierSpec},
+    attributes::{Modifier, ModifierOperation},
     custom_sound::CustomSound,
     living::LivingEntity,
     mob::{
@@ -45,12 +43,8 @@ use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 
-const DRINKING_SPEED: ModifierSpec = ModifierSpec::new(
-    &Attributes::MOVEMENT_SPEED,
-    "minecraft:drinking",
-    -0.25,
-    ModifierOperation::AddValue,
-);
+const SPEED_MODIFIER_DRINKING_ID: &str = "minecraft:drinking";
+const SPEED_MODIFIER_DRINKING_AMOUNT: f64 = -0.25;
 /// `NearestHealableRaiderTargetGoal.DEFAULT_COOLDOWN`.
 const HEAL_RAIDERS_COOLDOWN: i32 = 200;
 
@@ -311,11 +305,16 @@ impl WitchEntity {
         self.set_drinking_potion(true);
         self.play_sound_with_random_pitch(Sound::EntityWitchDrink);
 
-        self.mob_entity.living_entity.toggle_modifier(
-            &DRINKING_SPEED,
-            true,
-            AttributeCause::Mob(AttributeMobCause::Behavior),
-        );
+        self.mob_entity
+            .living_entity
+            .update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
+                speed.remove_modifier(SPEED_MODIFIER_DRINKING_ID);
+                speed.add_or_replace_modifier(Modifier {
+                    id: SPEED_MODIFIER_DRINKING_ID.to_string(),
+                    amount: SPEED_MODIFIER_DRINKING_AMOUNT,
+                    operation: ModifierOperation::Add,
+                });
+            });
     }
 
     fn finish_drinking(&self) {
@@ -338,7 +337,7 @@ impl WitchEntity {
                 living,
                 effects,
                 scale,
-                PotionApplicationSource::Drink,
+                crate::item::potion::PotionApplicationSource::Normal,
                 None,
                 None,
             );
@@ -352,11 +351,9 @@ impl WitchEntity {
                 source_entity: Some(self),
             },
         );
-        living.toggle_modifier(
-            &DRINKING_SPEED,
-            false,
-            AttributeCause::Mob(AttributeMobCause::Behavior),
-        );
+        living.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
+            speed.remove_modifier(SPEED_MODIFIER_DRINKING_ID);
+        });
     }
 }
 
@@ -409,13 +406,14 @@ impl Goal for NearestHealableRaiderTargetGoal {
     }
 
     fn start(&mut self, mob: &dyn Mob) {
-        // Even when a plugin cancels the target.
-        if let Some(witch) = mob.cast_any().downcast_ref::<WitchEntity>() {
+        self.target_goal.start(mob);
+        if mob.get_mob_entity().get_target().is_some()
+            && let Some(witch) = mob.cast_any().downcast_ref::<WitchEntity>()
+        {
             witch
                 .heal_cooldown
                 .store(to_goal_ticks(HEAL_RAIDERS_COOLDOWN), Ordering::Relaxed);
         }
-        self.target_goal.start(mob);
     }
 
     fn stop(&mut self, mob: &dyn Mob) {

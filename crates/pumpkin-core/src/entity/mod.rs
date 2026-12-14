@@ -90,7 +90,7 @@ pub mod crackiness;
 pub mod custom_sound;
 pub mod decoration;
 pub mod dismount_helper;
-pub mod effects;
+pub mod effect;
 pub mod experience_orb;
 pub mod falling;
 pub mod hunger;
@@ -373,8 +373,6 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
-        // Restoring saved state is no change for plugins to veto, like a baby's speed bonus.
-        let _loading = self.get_living_entity().map(LivingEntity::load_nbt);
         self.get_entity()
             .read_nbt_with_max_air_supply(nbt, self.get_max_air_supply());
         if let Some(cube) = self.get_mob().and_then(mob::Mob::as_cube_mob) {
@@ -1128,10 +1126,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             rotation: Vector2::new(entity.pitch.load(), entity.yaw.load()),
             y_head_rotation: entity.head_yaw.load(),
             y_body_rotation: entity.body_yaw.load(),
-            attributes_list: self
-                .get_living_entity()
-                .map(LivingEntity::bedrock_pairing_attributes)
-                .unwrap_or_default(),
+            attributes_list: Vec::new(),
             actor_data: metadata,
             // TODO: Bedrock `climate_variant` property for pig/cow/chicken (`TemperatureVariantAnimal`)
             // empty -> client picks its own variant.
@@ -1161,13 +1156,6 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             if let Ok(meta_data) = client.serialize_packet(&meta_packet) {
                 send(meta_data);
             }
-        }
-        if let Some(attributes) = self
-            .get_living_entity()
-            .and_then(LivingEntity::pairing_attributes_packet)
-            && let Ok(data) = client.serialize_packet(&attributes)
-        {
-            send(data);
         }
         let holder = entity
             .get_leash_holder()
@@ -1232,19 +1220,6 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     fn set_on_fire_for_ticks(&self, ticks: u32) {
         let entity = self.get_entity();
-        // Vanilla `LivingEntity.igniteForTicks`: scaled by `burning_time`, e.g. fire protection.
-        let burning_time = |living: &LivingEntity| {
-            living.get_attribute_value(&pumpkin_data::attributes::Attributes::BURNING_TIME)
-        };
-        // A plain `Entity` caller is resolved to its living entity, if it is one.
-        let burning_time = self.get_living_entity().map(burning_time).or_else(|| {
-            entity
-                .world
-                .load()
-                .get_entity_by_id(entity.entity_id)
-                .and_then(|base| base.get_living_entity().map(burning_time))
-        });
-        let ticks = burning_time.map_or(ticks, |scale| (f64::from(ticks) * scale).ceil() as u32);
         let mut event = crate::plugin::api::events::entity::entity_combust::EntityCombustEvent::new(
             entity.entity_id,
             ticks as f32 / 20.0,
@@ -2005,11 +1980,6 @@ pub(crate) trait EntityBehavior: Send + Sync {
 
     fn affected_by_blocks_without_physics(&self) -> bool {
         false
-    }
-
-    /// Vanilla `LivingEntity.addEffect` overrides: `false` refuses every status effect.
-    fn accepts_effects(&self) -> bool {
-        true
     }
 }
 
@@ -4459,10 +4429,6 @@ impl Entity {
             self.send_bedrock_actor_data(&bedrock_meta);
         }
 
-        if let Some(living) = caller.get_living_entity() {
-            living.update_frozen_effect_movement_speed_penalty();
-        }
-
         // Vanilla parity: full-freeze damage is tick-phase based.
         if can_freeze
             && new_frozen_ticks >= Self::MAX_FROZEN_TICKS
@@ -4473,7 +4439,7 @@ impl Entity {
                 && let Some(entity) = world.get_entity_by_id(self.entity_id)
             {
                 let damage = if has_freezing_effect {
-                    effects::freezing::FreezingMobEffect::DAMAGE_VALUE
+                    effect::freezing::FreezingMobEffect::DAMAGE_VALUE
                 } else {
                     1.0
                 };
@@ -4506,13 +4472,6 @@ impl Entity {
     }
 
     /// Returns the number of ticks the entity has been frozen.
-    /// Vanilla `getPercentFrozen`.
-    #[must_use]
-    pub fn percent_frozen(&self) -> f32 {
-        let ticks = self.get_frozen_ticks().min(Self::MAX_FROZEN_TICKS);
-        ticks as f32 / Self::MAX_FROZEN_TICKS as f32
-    }
-
     pub fn get_frozen_ticks(&self) -> i32 {
         self.frozen_ticks.load(Ordering::Relaxed)
     }
@@ -6800,13 +6759,6 @@ impl Entity {
             &CSetPassengers::new(VarInt(vehicle_entity.entity_id), &passenger_ids),
             &be_link,
         );
-
-        // Vanilla `ServerPlayer.startRiding` sends a living vehicle's effects.
-        if let Some(player) = passenger.get_player()
-            && let Some(living) = vehicle.get_living_entity()
-        {
-            living.send_active_effects_to(player);
-        }
 
         vehicle.on_passenger_added(passenger.as_ref(), is_first_passenger);
         true

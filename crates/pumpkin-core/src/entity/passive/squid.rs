@@ -13,8 +13,6 @@ use pumpkin_util::math::{cos, sin, vector3::Vector3};
 use rand::RngExt;
 
 use super::ageable_water_creature::AgeableWaterCreature;
-use crate::entity::effects::living::LEVITATION_SPEED_PER_LEVEL;
-use crate::entity::effects::strength;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob},
@@ -139,7 +137,7 @@ pub trait Squid: AgeableWaterCreature {
             let living = &self.get_mob_entity().living_entity;
             let mut yd = entity.velocity.load().y;
             if let Some(effect) = living.get_effect(&StatusEffect::LEVITATION) {
-                yd = strength::per_level(LEVITATION_SPEED_PER_LEVEL, effect.amplifier);
+                yd = 0.05 * f64::from(effect.amplifier + 1);
             } else if !entity.has_no_gravity() {
                 yd -= self.get_mob_gravity();
             }

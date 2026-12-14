@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::EffectCause;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::translation;
@@ -20,7 +19,7 @@ use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
-use crate::entity::effects::INFINITE_DURATION;
+use crate::entity::living::{INFINITE_DURATION, LivingEntity};
 
 const DESCRIPTION: &str = "Adds or removes the status effects of players and other entities.";
 const PERMISSION: &str = "minecraft:command.effect";
@@ -154,7 +153,6 @@ impl CommandExecutor for GiveExecutor {
                         blend: false,
                     },
                     context.source.entity.as_deref(),
-                    EffectCause::Command,
                 )
             });
             results.push((target, i32::from(added)));
@@ -222,7 +220,7 @@ impl CommandExecutor for ClearExecutor {
                     .map(|target| {
                         let removed = target
                             .get_living_entity()
-                            .is_some_and(|living| living.remove_all_effects(EffectCause::Command));
+                            .is_some_and(LivingEntity::remove_all_effects);
                         (target, i32::from(removed))
                     })
                     .collect();
@@ -256,7 +254,7 @@ impl CommandExecutor for ClearExecutor {
                 for target in &targets {
                     let removed = target
                         .get_living_entity()
-                        .is_some_and(|living| living.remove_effect(effect, EffectCause::Command));
+                        .is_some_and(|living| living.remove_effect(effect));
                     results.push((target, i32::from(removed)));
                 }
 

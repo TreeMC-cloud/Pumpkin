@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::EffectCause;
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 
 use pumpkin_data::{
@@ -136,7 +135,7 @@ async fn mirror_warms_up_and_survives_a_reload() -> Result<(), Box<dyn std::erro
         reloaded
             .mob_entity
             .living_entity
-            .remove_effect(&StatusEffect::INVISIBILITY, EffectCause::Unknown)
+            .remove_effect(&StatusEffect::INVISIBILITY)
     );
     assert!(!reloaded.get_entity().invisible.load(Relaxed));
     world.level.shutdown().await;
@@ -192,7 +191,7 @@ async fn blindness_requires_local_difficulty_and_a_new_target()
             .map(|e| e.duration),
         Some(400)
     );
-    first.remove_effect(&StatusEffect::BLINDNESS, EffectCause::Unknown);
+    first.remove_effect(&StatusEffect::BLINDNESS);
     run_ai(&mob, 182);
     assert!(!first.has_effect(&StatusEffect::BLINDNESS));
     mob.mob_entity.set_target(Some(second.clone()));
@@ -209,10 +208,9 @@ async fn blindness_remembers_the_target_at_warmup_but_hits_the_current_target()
     let world = test_support::world(&folder);
     world.set_difficulty(Difficulty::Hard);
     let mob = illusioner(&world);
-    mob.mob_entity.living_entity.add_effect(
-        spell_effect(&StatusEffect::INVISIBILITY, 1200),
-        EffectCause::Unknown,
-    );
+    mob.mob_entity
+        .living_entity
+        .add_effect(spell_effect(&StatusEffect::INVISIBILITY, 1200));
     let first = target(&world);
     let second = target(&world);
     mob.mob_entity.set_target(Some(first.clone()));

@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI32, Ordering},
@@ -19,7 +18,7 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use rand::{Rng, RngExt, seq::IndexedRandom};
 
-use crate::entity::effects::ends_within;
+use crate::entity::living::ends_within;
 use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
@@ -165,15 +164,19 @@ fn apply_supporting_effects(player: &Player, source: &dyn crate::entity::EntityB
         .map(|effect| effect.duration);
     if let Some(duration) = supporting_regeneration_duration(current) {
         player.add_effect_with_source(
-            Effect::new(&StatusEffect::REGENERATION, duration, 0),
+            Effect {
+                effect_type: &StatusEffect::REGENERATION,
+                duration,
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            },
             source,
-            EffectCause::Mob(EffectMobCause::Axolotl),
         );
     }
-    player.remove_effect(
-        &StatusEffect::MINING_FATIGUE,
-        EffectCause::Mob(EffectMobCause::Axolotl),
-    );
+    player.remove_effect(&StatusEffect::MINING_FATIGUE);
 }
 
 pub struct AxolotlEntity {
