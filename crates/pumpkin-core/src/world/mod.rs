@@ -688,6 +688,12 @@ impl World {
         // within this pass so the replacement chunk gets its own migration.
         for change in self.level.loaded_chunk_changes() {
             if let pumpkin_world::level::LoadedChunkChange::Loaded(pos) = change {
+                if self.level.read_chunk_sync(&pos, |chunk| {
+                    chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks()
+                }) == Some(true)
+                {
+                    self.level.chunks_with_scheduled_ticks.insert(pos);
+                }
                 newly_active.push(pos);
             }
         }
@@ -697,31 +703,6 @@ impl World {
                 && self.level.is_chunk_loaded(&pos)
             {
                 migrations.push(pos);
-            }
-        }
-        for change in self.level.loaded_chunk_changes() {
-            match change {
-                pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
-                    // Ticks saved with the chunk only run once the chunk is registered here.
-                    if self.level.read_chunk_sync(&pos, |chunk| {
-                        chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks()
-                    }) == Some(true)
-                    {
-                        self.level.chunks_with_scheduled_ticks.insert(pos);
-                    }
-                    loaded_for_poi.insert(pos);
-                    if active_chunks.contains(&pos)
-                        && self.level.is_chunk_loaded(&pos)
-                        && tracker.loaded_active_chunks.insert(pos)
-                    {
-                        migrations.push(pos);
-                    }
-                }
-                pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
-                    if !self.level.is_chunk_loaded(&pos) {
-                        tracker.loaded_active_chunks.remove(&pos);
-                    }
-                }
             }
         }
         let activated = migrations.len();
