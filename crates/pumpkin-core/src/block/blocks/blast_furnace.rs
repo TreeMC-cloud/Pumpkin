@@ -78,6 +78,14 @@ pub struct BlastFurnaceBlock;
 
 impl BlockBehaviour for BlastFurnaceBlock {
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
+        if !crate::block::entities::can_open_container_at(
+            args.world,
+            args.position,
+            args.player,
+            "container.blast_furnace",
+        ) {
+            return BlockActionResult::Consume;
+        }
         if let Some(factory) = self.get_screen_handler_factory(GetScreenHandlerFactoryArgs {
             server: args.server,
             world: args.world,

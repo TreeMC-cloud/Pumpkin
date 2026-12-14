@@ -84,6 +84,14 @@ impl BlockBehaviour for ShulkerBoxBlock {
         if !Self::can_open(args.world, args.position) {
             return BlockActionResult::Success;
         }
+        if !crate::block::entities::can_open_container_at(
+            args.world,
+            args.position,
+            args.player,
+            "container.shulkerBox",
+        ) {
+            return BlockActionResult::Consume;
+        }
 
         if let Some(factory) = self.get_screen_handler_factory(GetScreenHandlerFactoryArgs {
             server: args.server,

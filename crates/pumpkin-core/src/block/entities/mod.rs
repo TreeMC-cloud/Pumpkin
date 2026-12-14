@@ -343,6 +343,17 @@ impl ContainerMetadata {
 
 /// Checks vanilla `BaseContainerBlockEntity.canOpen` (`lock` component) and sends
 /// `container.isLocked` + `Sound::BlockChestLocked` to the player on failure.
+pub fn can_open_container_at(
+    world: &World,
+    position: &BlockPos,
+    player: &crate::entity::player::Player,
+    default_translation_key: &str,
+) -> bool {
+    world
+        .get_block_entity(position)
+        .is_none_or(|entity| can_open_locked_container(entity.as_ref(), player, default_translation_key))
+}
+
 pub fn can_open_locked_container(
     entity: &dyn BlockEntity,
     player: &crate::entity::player::Player,

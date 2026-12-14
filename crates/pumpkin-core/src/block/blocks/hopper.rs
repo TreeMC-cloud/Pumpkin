@@ -58,6 +58,14 @@ type HopperLikeProperties = pumpkin_data::block_properties::HopperLikeProperties
 // (through `tryMoveItems`, so the cooldown still applies), not only on the hopper's own transfer tick.
 impl BlockBehaviour for HopperBlock {
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
+        if !crate::block::entities::can_open_container_at(
+            args.world,
+            args.position,
+            args.player,
+            "container.hopper",
+        ) {
+            return BlockActionResult::Consume;
+        }
         if let Some(factory) = self.get_screen_handler_factory(GetScreenHandlerFactoryArgs {
             server: args.server,
             world: args.world,
