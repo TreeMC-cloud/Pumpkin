@@ -12,7 +12,8 @@ use pumpkin_util::math::position::BlockPos;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
-        active_target::ActiveTargetGoal, look_around::RandomLookAroundGoal,
+        active_target::{ActiveTargetGoal, TargetMatch},
+        look_around::RandomLookAroundGoal,
         look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, revenge::RevengeGoal,
         swim::SwimGoal, wander_around::WanderAroundGoal,
     },
@@ -89,13 +90,15 @@ impl ZoglinEntity {
                 2,
                 Box::new(ActiveTargetGoal::new(
                     &mob_arc.mob_entity,
-                    &EntityType::PLAYER,
+                    TargetMatch::Any,
                     10,
                     true,
                     false,
                     Some(|target: &LivingEntity, _world: &World| {
                         target.entity.entity_type != &EntityType::ZOGLIN
                             && target.entity.entity_type != &EntityType::CREEPER
+                            && target.entity.entity_type != &EntityType::ARMOR_STAND
+                            && target.entity.entity_type.attackable.unwrap_or(true)
                     }),
                 )),
             );
