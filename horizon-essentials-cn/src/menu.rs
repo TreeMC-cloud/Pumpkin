@@ -138,14 +138,90 @@ fn s(value: &str) -> Tag {
 }
 
 fn button(label: &str, kind: &str, field: &str, value: &str) -> Tag {
+    button_with_label(styled(label, "aqua", true), kind, field, value)
+}
+
+fn button_with_label(label: Tag, kind: &str, field: &str, value: &str) -> Tag {
     Tag::compound([
-        ("label", styled(label, "aqua", true)),
+        ("label", label),
         ("width", Tag::Int(280)),
         (
             "action",
             Tag::compound([("type", s(kind)), (field, s(value))]),
         ),
     ])
+}
+
+fn player_button(name: &str) -> Tag {
+    let head = Tag::compound([
+        ("type", s("object")),
+        ("object", s("player")),
+        ("player", Tag::compound([("name", s(name))])),
+    ]);
+    let label = Tag::compound([
+        ("text", s("")),
+        (
+            "extra",
+            Tag::List(vec![head, styled(&format!("  {name}"), "aqua", true)]),
+        ),
+    ]);
+    button_with_label(
+        label,
+        "minecraft:run_command",
+        "command",
+        &format!("/tpa {name}"),
+    )
+}
+
+fn player_list(host: &dyn ServerHost, viewer: PlayerRef, requested: usize) -> Compound {
+    const PAGE_SIZE: usize = 5;
+    let mut names: Vec<_> = host
+        .players()
+        .server_players()
+        .into_iter()
+        .filter(|player| player.uuid() != viewer.uuid())
+        .filter_map(|player| player.name(host))
+        .filter(|name| {
+            (1..=16).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+        .collect();
+    names.sort_unstable_by_key(|name| name.to_ascii_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+
+    let pages = names.len().div_ceil(PAGE_SIZE).max(1);
+    let current = requested.clamp(1, pages);
+    let mut actions: Vec<_> = names
+        .iter()
+        .skip((current - 1) * PAGE_SIZE)
+        .take(PAGE_SIZE)
+        .map(|name| player_button(name))
+        .collect();
+    if current > 1 {
+        actions.push(command(
+            "上一页",
+            &format!("/menu tpa_list_{}", current - 1),
+        ));
+    }
+    if current < pages {
+        actions.push(command(
+            "下一页",
+            &format!("/menu tpa_list_{}", current + 1),
+        ));
+    }
+    actions.push(command("手动输入玩家 ID", "/menu tpa"));
+    actions.push(command("返回玩家传送", "/menu teleport"));
+    let description = if names.is_empty() {
+        "当前没有其他在线玩家。".to_owned()
+    } else {
+        format!(
+            "第 {current}/{pages} 页 · {} 位可选玩家。点击发送传送请求。",
+            names.len()
+        )
+    };
+    form("选择在线玩家", &description, &[], actions)
 }
 
 fn command(label: &str, line: &str) -> Tag {
@@ -289,11 +365,14 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             "玩家传送",
             "传送请求需要对方同意。",
             vec![
-                command("发起传送请求", "/menu tpa"),
+                command("选择在线玩家", "/menu tpa_list_1"),
                 command("接受收到的请求", "/tpaccept"),
                 command("拒绝收到的请求", "/tpdeny"),
             ],
         ),
+        key if key.starts_with("tpa_list_") => {
+            player_list(host, player, key["tpa_list_".len()..].parse().unwrap_or(1))
+        }
         "tpa" => entry(
             "发起传送请求",
             "输入想前往的在线玩家。",
