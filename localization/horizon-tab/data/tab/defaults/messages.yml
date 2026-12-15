@@ -42,6 +42,8 @@ help-menu:
   - "      - &7导出玩家和服务器信息"
   - " &8>> &3&l/tab cpu"
   - "      - &7查看插件 CPU 占用"
+  - " &8>> &3&l/tab group/player <名称> remove"
+  - "      - &7清除指定玩家或群组的数据"
 mysql-help-menu:
   - "&6/tab mysql upload - 将文件中的数据上传到 MySQL"
   - "&6/tab mysql download - 将 MySQL 中的数据下载到文件"

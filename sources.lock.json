@@ -1,107 +1,107 @@
 [
-  {
-    "path": "engine",
-    "url": "https://github.com/Detimes/horizon.git",
-    "revision": "a997614a71bf1df23a353deb89134138ee7b8993"
-  },
-  {
-    "path": "community-tools",
-    "url": "https://github.com/Plugin-Horizon/.github.git",
-    "revision": "ae888a6b3c545acd2903d3a035842c116849fc11"
-  },
-  {
-    "path": "horizon-mixins",
-    "url": "https://github.com/horizon-rust/horizon-mixins.git",
-    "revision": "4b21053b491513f3991272cca1898e39889de06c"
-  },
-  {
-    "path": "ports/horizon-bot",
-    "url": "https://github.com/Plugin-Horizon/horizon-bot.git",
-    "revision": "2b2c842121c8bd841ff0d4b41d14142bd3b04914"
-  },
-  {
-    "path": "ports/horizon-chunky",
-    "url": "https://github.com/Plugin-Horizon/horizon-chunky.git",
-    "revision": "9265e47a0fa7e4fb162149ab7c23d168534e8cb8"
-  },
-  {
-    "path": "ports/horizon-citizens",
-    "url": "https://github.com/Plugin-Horizon/horizon-citizens.git",
-    "revision": "39fa7b4b2d88e1418f8f2e9e90ab31c61eff73d7"
-  },
-  {
-    "path": "ports/horizon-combatlog",
-    "url": "https://github.com/Plugin-Horizon/horizon-combatlog.git",
-    "revision": "5786d06fef358e3cb0765c36e1da1fa6f663e026"
-  },
-  {
-    "path": "ports/horizon-discordsrv",
-    "url": "https://github.com/Plugin-Horizon/horizon-discordsrv.git",
-    "revision": "c28426b51dc05f0c6585079ee0ec50d00afa4d17"
-  },
-  {
-    "path": "ports/horizon-floodgate",
-    "url": "https://github.com/Plugin-Horizon/horizon-floodgate.git",
-    "revision": "3a4e56f2477de6ade995d1212d2d55edaea98c8b"
-  },
-  {
-    "path": "ports/horizon-invsee",
-    "url": "https://github.com/Plugin-Horizon/horizon-invsee.git",
-    "revision": "b9ae4e2297670e20d4f3c0aea6388911e538b13d"
-  },
-  {
-    "path": "ports/horizon-luckperms",
-    "url": "https://github.com/Plugin-Horizon/horizon-luckperms.git",
-    "revision": "64a2176c9a541637dffec8347e7287e3e68a2674"
-  },
-  {
-    "path": "ports/horizon-plugin-host",
-    "url": "https://github.com/Plugin-Horizon/horizon-plugin-host.git",
-    "revision": "7dd00610d98de9242ed02b9a4fe3f8cf8a0f953e"
-  },
-  {
-    "path": "ports/horizon-sentinel",
-    "url": "https://github.com/Plugin-Horizon/horizon-sentinel.git",
-    "revision": "b5fc68dc294506e590ecf702417ab6adffbf6b94"
-  },
-  {
-    "path": "ports/horizon-skinsrestorer",
-    "url": "https://github.com/Plugin-Horizon/horizon-skinsrestorer.git",
-    "revision": "612a3ce2aadb67463da4454112c5179b448afb8f"
-  },
-  {
-    "path": "ports/horizon-squaremap",
-    "url": "https://github.com/Plugin-Horizon/horizon-squaremap.git",
-    "revision": "5fa826e781909b9350774cbb926ebdf73c3844e3"
-  },
-  {
-    "path": "ports/horizon-sync",
-    "url": "https://github.com/Plugin-Horizon/horizon-sync.git",
-    "revision": "3691129be2b0dba5575d0636a70b6e062369a829"
-  },
-  {
-    "path": "ports/horizon-tab",
-    "url": "https://github.com/Plugin-Horizon/horizon-tab.git",
-    "revision": "009a496a65566bfecedda3dbfaef794cee843ab0"
-  },
-  {
-    "path": "ports/horizon-vc",
-    "url": "https://github.com/Plugin-Horizon/horizon-vc.git",
-    "revision": "0221ebdf09541f750403ad0f551b74e9914c6f2d"
-  },
-  {
-    "path": "ports/horizon-viewdistance",
-    "url": "https://github.com/Plugin-Horizon/horizon-viewdistance.git",
-    "revision": "70d58ed6730288728af1dc4274b9902205e406dd"
-  },
-  {
-    "path": "ports/horizon-worldedit",
-    "url": "https://github.com/Plugin-Horizon/horizon-worldedit.git",
-    "revision": "f9525eb06dd0e9c2442ca389b7bd51f26fc3f7be"
-  },
-  {
-    "path": "ports/horizon-worldguard",
-    "url": "https://github.com/Plugin-Horizon/horizon-worldguard.git",
-    "revision": "d536b74ed600d6f9d10200c2b9cc4602ed864db9"
-  }
+    {
+        "path":  "engine",
+        "url":  "https://github.com/Detimes/horizon.git",
+        "revision":  "a997614a71bf1df23a353deb89134138ee7b8993"
+    },
+    {
+        "path":  "community-tools",
+        "url":  "https://github.com/Plugin-Horizon/.github.git",
+        "revision":  "ae888a6b3c545acd2903d3a035842c116849fc11"
+    },
+    {
+        "path":  "horizon-mixins",
+        "url":  "https://github.com/horizon-rust/horizon-mixins.git",
+        "revision":  "4b21053b491513f3991272cca1898e39889de06c"
+    },
+    {
+        "path":  "ports/horizon-bot",
+        "url":  "https://github.com/Plugin-Horizon/horizon-bot.git",
+        "revision":  "2b2c842121c8bd841ff0d4b41d14142bd3b04914"
+    },
+    {
+        "path":  "ports/horizon-chunky",
+        "url":  "https://github.com/Plugin-Horizon/horizon-chunky.git",
+        "revision":  "9265e47a0fa7e4fb162149ab7c23d168534e8cb8"
+    },
+    {
+        "path":  "ports/horizon-citizens",
+        "url":  "https://github.com/Plugin-Horizon/horizon-citizens.git",
+        "revision":  "39fa7b4b2d88e1418f8f2e9e90ab31c61eff73d7"
+    },
+    {
+        "path":  "ports/horizon-combatlog",
+        "url":  "https://github.com/Plugin-Horizon/horizon-combatlog.git",
+        "revision":  "5786d06fef358e3cb0765c36e1da1fa6f663e026"
+    },
+    {
+        "path":  "ports/horizon-discordsrv",
+        "url":  "https://github.com/Plugin-Horizon/horizon-discordsrv.git",
+        "revision":  "c28426b51dc05f0c6585079ee0ec50d00afa4d17"
+    },
+    {
+        "path":  "ports/horizon-floodgate",
+        "url":  "https://github.com/Plugin-Horizon/horizon-floodgate.git",
+        "revision":  "3a4e56f2477de6ade995d1212d2d55edaea98c8b"
+    },
+    {
+        "path":  "ports/horizon-invsee",
+        "url":  "https://github.com/Plugin-Horizon/horizon-invsee.git",
+        "revision":  "b9ae4e2297670e20d4f3c0aea6388911e538b13d"
+    },
+    {
+        "path":  "ports/horizon-luckperms",
+        "url":  "https://github.com/Plugin-Horizon/horizon-luckperms.git",
+        "revision":  "64a2176c9a541637dffec8347e7287e3e68a2674"
+    },
+    {
+        "path":  "ports/horizon-plugin-host",
+        "url":  "https://github.com/Plugin-Horizon/horizon-plugin-host.git",
+        "revision":  "7dd00610d98de9242ed02b9a4fe3f8cf8a0f953e"
+    },
+    {
+        "path":  "ports/horizon-sentinel",
+        "url":  "https://github.com/Plugin-Horizon/horizon-sentinel.git",
+        "revision":  "b5fc68dc294506e590ecf702417ab6adffbf6b94"
+    },
+    {
+        "path":  "ports/horizon-skinsrestorer",
+        "url":  "https://github.com/Plugin-Horizon/horizon-skinsrestorer.git",
+        "revision":  "612a3ce2aadb67463da4454112c5179b448afb8f"
+    },
+    {
+        "path":  "ports/horizon-squaremap",
+        "url":  "https://github.com/Plugin-Horizon/horizon-squaremap.git",
+        "revision":  "5fa826e781909b9350774cbb926ebdf73c3844e3"
+    },
+    {
+        "path":  "ports/horizon-sync",
+        "url":  "https://github.com/Plugin-Horizon/horizon-sync.git",
+        "revision":  "3691129be2b0dba5575d0636a70b6e062369a829"
+    },
+    {
+        "path":  "ports/horizon-tab",
+        "url":  "https://github.com/Plugin-Horizon/horizon-tab.git",
+        "revision":  "009a496a65566bfecedda3dbfaef794cee843ab0"
+    },
+    {
+        "path":  "ports/horizon-vc",
+        "url":  "https://github.com/Plugin-Horizon/horizon-vc.git",
+        "revision":  "0abc324aa431d6f79527cc2c01080402808d56b2"
+    },
+    {
+        "path":  "ports/horizon-viewdistance",
+        "url":  "https://github.com/Plugin-Horizon/horizon-viewdistance.git",
+        "revision":  "70d58ed6730288728af1dc4274b9902205e406dd"
+    },
+    {
+        "path":  "ports/horizon-worldedit",
+        "url":  "https://github.com/Plugin-Horizon/horizon-worldedit.git",
+        "revision":  "f9525eb06dd0e9c2442ca389b7bd51f26fc3f7be"
+    },
+    {
+        "path":  "ports/horizon-worldguard",
+        "url":  "https://github.com/Plugin-Horizon/horizon-worldguard.git",
+        "revision":  "d536b74ed600d6f9d10200c2b9cc4602ed864db9"
+    }
 ]
