@@ -48,7 +48,7 @@ jobs:
         shell: pwsh
         run: |
           $bs = Get-Content -Raw community-tools/tools/build_server.py
-          $bs = $bs -replace '(?m)^.*"horizon-vc".*\r?\n?', ''
+          $bs = $bs -replace '(?m)^.*"(horizon-vc|horizon-bot)".*\r?\n?', ''
           $bs = $bs.Replace('def strip_api(manifest: Path):', "def strip_api(manifest: Path):`n    if not manifest.exists(): return")
           $bs = $bs.Replace('def copy(src, dst):', "def copy(src, dst):`n    if not Path(src).exists(): return")
           $bs = $bs.Replace('    text = cargo.read_text()', "    if not cargo.exists(): continue`n    text = cargo.read_text()")
