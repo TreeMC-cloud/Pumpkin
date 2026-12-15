@@ -1922,6 +1922,8 @@ impl EntityTracker {
     }
 
     pub fn update_all(&self, world: &World) {
+        const PAR_TRACKER_ENTITIES_THRESHOLD: usize = 256;
+
         let players = world.players.load();
         if players.is_empty() {
             return;
@@ -1940,7 +1942,6 @@ impl EntityTracker {
             })
             .collect();
 
-        const PAR_TRACKER_ENTITIES_THRESHOLD: usize = 256;
         let tracked_entities = self.tracking_snapshot(|_| true);
         let use_parallel_sync = tracked_entities.len() >= PAR_TRACKER_ENTITIES_THRESHOLD;
         let use_parallel_pair = use_parallel_sync

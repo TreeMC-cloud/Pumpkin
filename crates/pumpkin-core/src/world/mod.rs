@@ -2390,6 +2390,11 @@ impl World {
                 && self.level_info.load().difficulty == Difficulty::Peaceful
         };
         if let Some(islands) = islands {
+            fn sync_riders(entity: &dyn EntityBase) {
+                if !entity.is_passenger() && entity.get_entity().has_passengers() {
+                    crate::entity::ride_tick_riders(entity);
+                }
+            }
             // A late switch to Peaceful can require removals with unbounded effects.
             // Skip the mob's turn. Other entities can still find, damage, or kill it
             // before the serial discard runs.
@@ -2425,11 +2430,6 @@ impl World {
             order::set_entity_order(None);
             // Position riders outside the parallel workers, including links established
             // externally after the tick was planned.
-            fn sync_riders(entity: &dyn EntityBase) {
-                if !entity.is_passenger() && entity.get_entity().has_passengers() {
-                    crate::entity::ride_tick_riders(entity);
-                }
-            }
             if tickable.len() < 256 {
                 for &entity in &tickable {
                     sync_riders(entity.as_ref());

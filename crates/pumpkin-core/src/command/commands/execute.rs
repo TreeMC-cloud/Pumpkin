@@ -2299,6 +2299,14 @@ mod tests {
 
     #[tokio::test]
     async fn positioned_over_uses_heightmap_and_avoids_off_by_one_on_empty_columns() {
+        fn last_context<'a, 'b>(root: &'a CommandContext<'b>) -> &'a CommandContext<'b> {
+            let mut ctx = root;
+            while let Some(ref next) = ctx.child {
+                ctx = next;
+            }
+            ctx
+        }
+
         let folder = tempfile::tempdir().unwrap();
         let world = crate::entity::ai::test_support::world(&folder);
         let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
@@ -2313,14 +2321,6 @@ mod tests {
 
         let mut dispatcher = CommandDispatcher::new();
         register(&mut dispatcher, &PermissionRegistry::default());
-
-        fn last_context<'a, 'b>(root: &'a CommandContext<'b>) -> &'a CommandContext<'b> {
-            let mut ctx = root;
-            while let Some(ref next) = ctx.child {
-                ctx = next;
-            }
-            ctx
-        }
 
         let parsed_surface =
             dispatcher.parse_input("execute positioned over world_surface", &source);
