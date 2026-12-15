@@ -2,6 +2,8 @@ use mod_api::Hooks;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
+mod menu;
+
 #[derive(Clone, Debug)]
 pub struct SavedPos {
     pub dimension: String,
@@ -70,7 +72,7 @@ fn build_sidebar(
         "§7延迟: §a%player_ping% ms",
         "§7在线: §b%server_online%/%server_max_players%",
         "§7坐标: §f%player_x%, %player_y%, %player_z%",
-        "§8输入 /help_cn 查看指令",
+        "§8输入 /menu 打开功能菜单",
     ];
     let lines = templates
         .into_iter()
@@ -101,6 +103,8 @@ impl Hooks for Mod {
         event: &mut mod_api::RegisterCommandsEvent<'_>,
     ) {
         event.commands.extend([
+            mod_api::Command::new("menu"),
+            mod_api::Command::new("menu <page:word>"),
             mod_api::Command::new("ping"),
             mod_api::Command::new("serverinfo"),
             mod_api::Command::new("help_cn"),
@@ -180,6 +184,16 @@ impl Hooks for Mod {
         };
 
         let reply: String = match cmd {
+            "menu" => {
+                if let Some(player) = sender_player {
+                    let page = match event.command.argument("page") {
+                        Some(mod_api::CommandArgumentValue::String(page)) => page.as_str(),
+                        _ => "main",
+                    };
+                    menu::open(host, player, page);
+                }
+                return mod_api::Flow::Cancel;
+            }
             "ping" => {
                 if let Some(p) = sender_player {
                     let ms = p.latency(host).unwrap_or(0);
@@ -203,6 +217,7 @@ impl Hooks for Mod {
             }
             "help_cn" => concat!(
                 "§e=== Horizon 中文基础指令 ===\n",
+                "§a/menu §7- 打开中文功能菜单\n",
                 "§a/ping §7- 查看实时延迟 | §a/serverinfo §7- 服务器信息\n",
                 "§a/spawn §7- 回主城 | §a/setspawn §7- 设主城(OP)\n",
                 "§a/sethome [名] §7- 设家 | §a/home [名] §7- 回家 | §a/delhome [名] §7- 删家\n",
