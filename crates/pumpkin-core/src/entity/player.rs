@@ -3874,6 +3874,7 @@ impl Player {
                     let encoded = crate::net::ChunkSender::encode_batch_shared(
                         &batch,
                         &world.encoded_chunk_cache,
+                        &world.level,
                     );
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let commit = self.chunk_sender.try_lock().map_or_else(

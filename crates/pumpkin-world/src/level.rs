@@ -772,6 +772,18 @@ impl Level {
         self.clean_entity_chunks([*chunk]);
     }
 
+    /// Returns whether the chunk has more than one registered watcher.
+    ///
+    /// This is an approximate cache admission hint only. The watcher count may
+    /// change concurrently and must not be relied upon for correctness or
+    /// lifecycle decisions.
+    #[must_use]
+    pub fn has_multiple_chunk_watchers(&self, chunk: &Vector2<i32>) -> bool {
+        self.chunk_watchers
+            .get(chunk)
+            .is_some_and(|count| *count > 1)
+    }
+
     pub fn is_chunk_watched(&self, chunk: &Vector2<i32>) -> bool {
         self.chunk_watchers.get(chunk).is_some()
     }
@@ -1377,6 +1389,48 @@ mod tests {
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn has_multiple_chunk_watchers_tracks_watcher_transitions() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let chunk = Vector2::new(1, 2);
+        let unrelated = Vector2::new(-3, 4);
+
+        // 0 watchers
+        assert!(!level.has_multiple_chunk_watchers(&chunk));
+        assert!(!level.has_multiple_chunk_watchers(&unrelated));
+
+        // 0 -> 1 watcher (with an unrelated chunk also watched once)
+        level.mark_chunks_as_newly_watched(&[chunk, unrelated]);
+        assert!(!level.has_multiple_chunk_watchers(&chunk));
+        assert!(!level.has_multiple_chunk_watchers(&unrelated));
+
+        // 1 -> 2 watchers
+        level.mark_chunks_as_newly_watched(&[chunk]);
+        assert!(level.has_multiple_chunk_watchers(&chunk));
+        assert!(!level.has_multiple_chunk_watchers(&unrelated));
+
+        // 2 -> 1 watcher
+        assert!(!level.mark_chunk_as_not_watched(chunk));
+        assert!(!level.has_multiple_chunk_watchers(&chunk));
+        assert!(!level.has_multiple_chunk_watchers(&unrelated));
+
+        // 1 -> 0 watchers
+        assert!(level.mark_chunk_as_not_watched(chunk));
+        assert!(!level.has_multiple_chunk_watchers(&chunk));
+        assert!(!level.has_multiple_chunk_watchers(&unrelated));
+
+        assert!(level.mark_chunk_as_not_watched(unrelated));
+        assert!(!level.has_multiple_chunk_watchers(&unrelated));
+
+        level.shutdown().await;
+    }
 
     #[tokio::test]
     async fn cleaning_entity_chunk_keeps_it_cached_until_saved() {

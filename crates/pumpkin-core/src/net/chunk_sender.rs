@@ -589,6 +589,7 @@ impl ChunkSender {
     pub fn encode_batch_shared(
         batch: &PreparedBatch,
         cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk>,
+        level: &Level,
     ) -> Vec<EncodedChunk> {
         batch
             .chunks
@@ -633,7 +634,9 @@ impl ChunkSender {
                         .block_entity_snapshot_revision
                         .load(std::sync::atomic::Ordering::Relaxed),
                 };
-                cache.insert(pos, encoded.clone());
+                if level.has_multiple_chunk_watchers(&pos) {
+                    cache.insert(pos, encoded.clone());
+                }
                 Some(encoded)
             })
             .collect()
