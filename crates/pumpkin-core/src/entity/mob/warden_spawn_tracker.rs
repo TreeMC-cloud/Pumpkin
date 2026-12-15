@@ -47,21 +47,27 @@ impl WardenSpawnTracker {
             players.push(trigger_player.clone());
         }
 
-        let trackers: Vec<Self> = players.iter().map(|player| *Self::lock(player)).collect();
-        if trackers.iter().any(Self::on_cooldown) {
+        // Lock overlapping groups in a consistent order. Keep the original index
+        // so equal warning levels still select the last recipient in world order.
+        let mut ordered: Vec<_> = players.iter().enumerate().collect();
+        ordered.sort_unstable_by_key(|(_, player)| Arc::as_ptr(player));
+        ordered.dedup_by_key(|(_, player)| Arc::as_ptr(player));
+        let mut trackers: Vec<_> = ordered
+            .iter()
+            .map(|(index, player)| (*index, Self::lock(player)))
+            .collect();
+        if trackers.iter().any(|(_, tracker)| tracker.on_cooldown()) {
             return None;
         }
 
-        let mut highest = trackers.into_iter().reduce(|best, tracker| {
-            if tracker.warning_level >= best.warning_level {
-                tracker
-            } else {
-                best
-            }
-        })?;
+        let mut highest = trackers
+            .iter()
+            .map(|(index, tracker)| (*index, **tracker))
+            .max_by_key(|(index, tracker)| (tracker.warning_level, *index))?
+            .1;
         highest.increase_warning_level();
-        for player in &players {
-            *Self::lock(player) = highest;
+        for (_, tracker) in &mut trackers {
+            **tracker = highest;
         }
         Some(highest.warning_level)
     }

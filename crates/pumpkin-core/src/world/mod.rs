@@ -2235,7 +2235,6 @@ impl World {
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
         let start = std::time::Instant::now();
-        crate::entity::ai::pathfinder::reset_tick_pathfind_budget();
 
         self.flush_block_updates();
         self.flush_synced_block_events();

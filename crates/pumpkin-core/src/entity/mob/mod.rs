@@ -560,28 +560,6 @@ impl MobEntity {
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);
         let entity_id = self.living_entity.entity.entity_id;
 
-        if !self.living_entity.entity.has_vehicle()
-            && !self.living_entity.entity.has_passengers()
-            && self
-                .living_entity
-                .last_hurt_by_player_memory_time
-                .load(Relaxed)
-                <= 0
-        {
-            let world = self.living_entity.entity.world.load();
-            let pos = self.living_entity.entity.pos.load();
-            let players = world.players.load();
-            let min_dist_sq = players
-                .iter()
-                .map(|p| pos.squared_distance_to_vec(&p.living_entity.entity.pos.load()))
-                .fold(f64::INFINITY, f64::min);
-            if (min_dist_sq > 48.0 * 48.0 && (tick_count + entity_id) % 4 != 0)
-                || (min_dist_sq > 32.0 * 32.0 && (tick_count + entity_id) % 2 != 0)
-            {
-                return;
-            }
-        }
-
         self.process_navigation_updates();
 
         self.sensing
