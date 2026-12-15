@@ -356,9 +356,27 @@ async fn a_player_between_two_worlds_gets_the_scoreboard_packets() -> TestResult
         .remove_player(player, false)
         .await
         .ok_or("player1 is not in the overworld")?;
+    let name = &player.gameprofile.name;
+    let id = player.gameprofile.id;
+    assert!(overworld.get_player_by_uuid(id).is_none());
+    assert!(nether.get_player_by_uuid(id).is_none());
+    assert!(server.get_player_by_name(name).is_some());
+    assert!(server.get_player_by_uuid(id).is_some());
+    assert_eq!(server.get_all_players().len(), 1);
+    assert_eq!(server.get_player_count(), 1);
+    assert!(server.has_n_players(1));
+    let mut visited = Vec::new();
+    server.for_each_player(|online| visited.push(online.gameprofile.id));
+    assert_eq!(visited, [id]);
+
     scoreboard(nether).add_team(nether, team("red", &[]));
     let created = ("red".to_string(), TeamMethod::Create as u8);
     assert_eq!(traveller.team_changes().await?, [created]);
+    server.remove_player(player);
+    assert!(server.get_player_by_name(name).is_none());
+    assert!(server.get_player_by_uuid(id).is_none());
+    assert!(server.get_all_players().is_empty());
+    assert_eq!(server.get_player_count(), 0);
     shutdown(&server).await;
     Ok(())
 }

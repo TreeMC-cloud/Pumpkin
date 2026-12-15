@@ -139,6 +139,7 @@ pub struct Server {
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
     pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
+    online_players: ArcSwap<Vec<Arc<Player>>>,
     /// Manages all maps on the server
     pub map_manager: MapManager,
     /// The default gamemode when a player joins the server (reset every restart)
@@ -391,6 +392,7 @@ impl Server {
             scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
             scoreboard_has_statistic_objectives,
             players: ArcSwap::default(),
+            online_players: ArcSwap::default(),
             map_manager: MapManager::new(),
             defaultgamemode,
             player_data_storage,
@@ -1120,6 +1122,13 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
+        self.online_players.rcu(|players| {
+            players
+                .iter()
+                .filter(|other| !std::ptr::eq(other.as_ref(), player))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
         self.forget_player(player);
         // Break the Arc cycle between the player and its client.
         player.client.clear_player();
@@ -1131,7 +1140,15 @@ impl Server {
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !*closed && world.add_player(player).is_ok()
+        if *closed || world.add_player(player).is_err() {
+            return false;
+        }
+        self.online_players.rcu(|players| {
+            let mut online = (**players).clone();
+            online.push(player.clone());
+            online
+        });
+        true
     }
 
     pub(crate) fn has_scoreboard_recipient(&self, player: &Player) -> bool {
@@ -1392,12 +1409,11 @@ impl Server {
     ///
     /// An `Option<Arc<Player>>` containing the player if found, or `None` if not found.
     pub fn get_player_by_name(&self, name: &str) -> Option<Arc<Player>> {
-        for world in self.worlds.load().iter() {
-            if let Some(player) = world.get_player_by_name(name) {
-                return Some(player);
-            }
-        }
-        None
+        self.online_players
+            .load()
+            .iter()
+            .find(|player| player.gameprofile.name.eq_ignore_ascii_case(name))
+            .cloned()
     }
 
     pub fn get_players_by_ip(&self, ip: IpAddr) -> Vec<Arc<Player>> {
@@ -1416,26 +1432,16 @@ impl Server {
 
     /// Returns all players from all worlds.
     pub fn get_all_players(&self) -> Vec<Arc<Player>> {
-        let mut players = Vec::<Arc<Player>>::new();
-
-        for world in self.worlds.load().iter() {
-            players.extend(world.players.load().iter().cloned());
-        }
-
-        players
+        (**self.online_players.load()).clone()
     }
 
     pub fn for_each_player<F>(&self, mut f: F)
     where
         F: FnMut(&Arc<Player>),
     {
-        let worlds = self.worlds.load();
-
-        for world in worlds.iter() {
-            let players = world.players.load();
-            for player in players.iter() {
-                f(player);
-            }
+        let players = self.online_players.load_full();
+        for player in players.iter() {
+            f(player);
         }
     }
 
@@ -1447,7 +1453,7 @@ impl Server {
 
     /// Searches for a player by their UUID across all worlds.
     ///
-    /// This function iterates through each world managed by the server and attempts to find a player with the specified UUID.
+    /// The lookup uses the server-wide list of admitted players.
     /// If a player is found in any world, it returns an `Arc<Player>` reference to that player. Otherwise, it returns `None`.
     ///
     /// # Arguments
@@ -1458,53 +1464,29 @@ impl Server {
     ///
     /// An `Option<Arc<Player>>` containing the player if found, or `None` if not found.
     pub fn get_player_by_uuid(&self, id: uuid::Uuid) -> Option<Arc<Player>> {
-        for world in self.worlds.load().iter() {
-            if let Some(player) = world.get_player_by_uuid(id) {
-                return Some(player);
-            }
-        }
-        None
+        self.online_players
+            .load()
+            .iter()
+            .find(|player| player.gameprofile.id == id)
+            .cloned()
     }
 
     /// Counts connected players across all worlds, excluding simulated players.
-    ///
-    /// This function iterates through each world and counts connected network players.
     ///
     /// # Returns
     ///
     /// The number of connected network players.
     pub fn get_player_count(&self) -> usize {
-        let mut count = 0;
-        for world in self.worlds.load().iter() {
-            count += world
-                .players
-                .load()
-                .iter()
-                .filter(|player| {
-                    !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
-                })
-                .count();
-        }
-        count
+        self.online_players
+            .load()
+            .iter()
+            .filter(|player| !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)))
+            .count()
     }
 
-    /// Similar to [`Server::get_player_count`] >= n, but may be more efficient since it stops its iteration through all worlds as soon as n players were found.
+    /// Returns whether at least `n` network players are connected.
     pub fn has_n_players(&self, n: usize) -> bool {
-        let mut count = 0;
-        for world in self.worlds.load().iter() {
-            count += world
-                .players
-                .load()
-                .iter()
-                .filter(|player| {
-                    !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
-                })
-                .count();
-            if count >= n {
-                return true;
-            }
-        }
-        false
+        self.get_player_count() >= n
     }
 
     /// Returns the maximum number of players allowed on the server.
