@@ -94,6 +94,10 @@ pub struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
+    fn register(&self, registrar: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+        menu::register_clock(registrar);
+    }
+
     fn register_commands(
         &self,
         _: &mut dyn mod_api::ServerHost,

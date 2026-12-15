@@ -1,24 +1,35 @@
 use mod_api::{Compound, PlayerRef, ServerHost, Tag, Text};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 const CLOCK_MARKER: &str = "horizon_essentials_menu_clock";
+static CLOCK_ITEM: OnceLock<mod_api::ItemKey> = OnceLock::new();
+
+pub(crate) fn register_clock(registrar: &mut dyn mod_api::Registrar) {
+    let _ = CLOCK_ITEM.set(registrar.item_key("minecraft:clock"));
+}
 
 pub(crate) fn is_clock(stack: &mod_api::ItemStack) -> bool {
+    if CLOCK_ITEM.get() != Some(&stack.item()) {
+        return false;
+    }
     let Some(components) = stack.components() else {
         return false;
     };
-    let Some(Tag::Compound(data)) = components.as_nbt().get("minecraft:custom_data") else {
+    let Some((_, Tag::Compound(data))) = components
+        .as_nbt()
+        .iter()
+        .find(|(key, _)| key.to_string_lossy() == "minecraft:custom_data")
+    else {
         return false;
     };
-    matches!(data.get(CLOCK_MARKER), Some(Tag::Byte(1)))
+    data.iter()
+        .any(|(key, value)| key.to_string_lossy() == CLOCK_MARKER && matches!(value, Tag::Byte(1)))
 }
 
 pub(crate) fn give_clock(host: &mut dyn ServerHost, player: PlayerRef) {
-    let id = mod_api::Identifier::parse("minecraft:clock").expect("valid identifier");
-    let Some(mut clock) = host
-        .items()
-        .item_key(&id)
-        .and_then(|key| mod_api::ItemStack::new(key, 1).ok())
+    let Some(mut clock) = CLOCK_ITEM
+        .get()
+        .and_then(|&key| mod_api::ItemStack::new(key, 1))
     else {
         let _ = player.tell(host, Text::literal("旅行时钟暂时无法领取。"));
         return;
