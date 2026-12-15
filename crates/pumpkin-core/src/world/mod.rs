@@ -3104,7 +3104,11 @@ impl World {
 
             spawning_chunks.shuffle(&mut rng());
 
+            let spawn_start = std::time::Instant::now();
             for (pos, chunk) in spawning_chunks {
+                if spawn_start.elapsed().as_millis() >= 5 {
+                    break;
+                }
                 self.tick_spawning_chunk(pos, &chunk, &spawn_list, &spawn_state);
             }
         }

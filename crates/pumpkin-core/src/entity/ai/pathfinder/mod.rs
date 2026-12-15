@@ -33,8 +33,8 @@ pub mod walk_node_evaluator;
 const TARGET_DISTANCE_MULTIPLIER: f32 = 1.5;
 const NODE_REACH_Y: f64 = 1.0;
 const MAX_TIME_RECOMPUTE: u64 = 20;
-const MAX_VISITED_NODES_MULTIPLIER: f32 = 16.0;
-const MAX_PATHFINDS_PER_TICK: usize = 16;
+const MAX_VISITED_NODES_MULTIPLIER: f32 = 8.0;
+const MAX_PATHFINDS_PER_TICK: usize = 8;
 
 static TICK_PATHFIND_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

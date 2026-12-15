@@ -19,7 +19,7 @@ mod tests;
 /// One `drain_queued` slice per `ServerLevel.tick`. Vanilla `LightEngine.runLightUpdates`
 /// empties the queues; `ThreadedLevelLightEngine` does that on the light thread.
 /// Leftover is visible as delayed shadows after mining, placing, or a chunk-border sky refill.
-const LIGHT_UPDATES_PER_PASS: i32 = 16_384;
+const LIGHT_UPDATES_PER_PASS: i32 = 2_048;
 
 /// Vanilla `LightEngine.MIN_QUEUE_SIZE`, what `blockNodesToCheck` trims back to.
 const SEEN_RETAINED_CAPACITY: usize = 512;

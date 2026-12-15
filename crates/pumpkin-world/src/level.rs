@@ -757,9 +757,7 @@ impl Level {
                 self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
                     !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
                 });
-            } else if let dashmap::mapref::entry::Entry::Vacant(_entry) =
-                self.loaded_chunks.entry(pos)
-            {
+            } else if !self.loaded_chunks.contains_key(&pos) {
                 self.chunks_with_scheduled_ticks.remove(&pos);
             }
         }
