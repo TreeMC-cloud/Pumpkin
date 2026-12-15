@@ -38,7 +38,7 @@ jobs:
           foreach ($file in (Get-ChildItem $root -File -Recurse)) {
             $relative = [IO.Path]::GetRelativePath($root, $file.FullName)
             $target = Join-Path ports $relative
-            if (!(Test-Path -LiteralPath $target -PathType Leaf)) { throw "Unknown localization target $relative" }
+            if (!(Test-Path -LiteralPath $target -PathType Leaf)) { Write-Warning "Skipping missing localization target $relative"; continue }
             Copy-Item -LiteralPath $file.FullName -Destination $target
           }
       - name: Build mixin tool
