@@ -15,6 +15,7 @@ use pumpkin_data::block_properties::{
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
@@ -71,30 +72,37 @@ fn get_calibrated_sculk_sensor_input_strength(
 }
 
 impl SculkSensorBlock {
-    /// Vanilla `VibrationSystem.getRedstoneStrengthForDistance(distance, radius)`.
     #[must_use]
-    pub fn get_redstone_strength_for_distance(distance: f64, radius: f64) -> u8 {
-        if distance <= 0.0 || radius <= 0.0 {
-            return 15;
+    pub fn can_activate(world: &World, pos: &BlockPos, is_calibrated: bool) -> bool {
+        let (block, state) = world.get_block_and_state(pos);
+        if is_calibrated {
+            block.id == BlockId::CALIBRATED_SCULK_SENSOR
+                && CalibratedSculkSensorLikeProperties::from_state_id(state.id).sculk_sensor_phase
+                    == SculkSensorPhase::Inactive
+        } else {
+            block.id == BlockId::SCULK_SENSOR
+                && SculkSensorLikeProperties::from_state_id(state.id).sculk_sensor_phase
+                    == SculkSensorPhase::Inactive
         }
-        let ratio = (distance / radius).clamp(0.0, 1.0);
-        let strength = ((1.0 - ratio) * 14.0).floor() as i32 + 1;
-        strength.clamp(1, 15) as u8
     }
 
-    pub fn trigger(world: &Arc<World>, pos: &BlockPos, block: &Block, power: u8) {
-        Self::trigger_vibration(world, pos, block, power, power);
+    #[must_use]
+    pub fn calibrated_input_strength(world: &World, pos: &BlockPos) -> u8 {
+        let state = world.get_block_state(pos);
+        let props = CalibratedSculkSensorLikeProperties::from_state_id(state.id);
+        get_calibrated_sculk_sensor_input_strength(world, pos, props.facing)
     }
 
-    pub fn trigger_vibration(
+    /// Vanilla `SculkSensorBlock.activate`: sets active phase and distance-scaled `power`,
+    /// records `vibration_frequency` for comparator output, schedules deactivation, and
+    /// resonates adjacent `minecraft:vibration_resonators`.
+    pub fn activate(
         world: &Arc<World>,
         pos: &BlockPos,
         block: &Block,
-        frequency: u8,
-        power: u8,
+        calculated_power: u8,
+        vibration_frequency: u8,
     ) {
-        let frequency = frequency.clamp(1, 15);
-        let power = power.clamp(1, 15);
         if block.id == BlockId::SCULK_SENSOR {
             let state = world.get_block_state(pos);
             let mut props = SculkSensorLikeProperties::from_state_id(state.id);
@@ -105,13 +113,15 @@ impl SculkSensorBlock {
                     *sensor_be
                         .last_vibration_frequency
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = i32::from(frequency);
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        i32::from(vibration_frequency);
                 }
 
                 props.sculk_sensor_phase = SculkSensorPhase::Active;
-                props.power = power;
+                props.power = calculated_power;
                 world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
                 update_neighbors(world, pos);
+                try_resonate_vibration(world, pos, vibration_frequency);
                 if !props.waterlogged {
                     world.play_block_sound(
                         Sound::BlockSculkSensorClicking,
@@ -132,7 +142,7 @@ impl SculkSensorBlock {
                 let calibrated_freq =
                     get_calibrated_sculk_sensor_input_strength(world, pos, props.facing);
 
-                if calibrated_freq > 0 && calibrated_freq != frequency {
+                if calibrated_freq > 0 && calibrated_freq != vibration_frequency {
                     return;
                 }
 
@@ -144,13 +154,15 @@ impl SculkSensorBlock {
                     *cal_be
                         .last_vibration_frequency
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = i32::from(frequency);
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        i32::from(vibration_frequency);
                 }
 
                 props.sculk_sensor_phase = SculkSensorPhase::Active;
-                props.power = power;
+                props.power = calculated_power;
                 world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
                 update_neighbors(world, pos);
+                try_resonate_vibration(world, pos, vibration_frequency);
                 if !props.waterlogged {
                     world.play_block_sound(
                         Sound::BlockSculkSensorClicking,
@@ -165,6 +177,36 @@ impl SculkSensorBlock {
                 // Vanilla CalibratedSculkSensorBlock.getActiveTicks() is 10 ticks (vs 30 for normal).
                 world.schedule_block_tick(block, *pos, 10, TickPriority::Normal);
             }
+        }
+    }
+}
+
+fn try_resonate_vibration(world: &World, pos: &BlockPos, vibration_frequency: u8) {
+    let resonance_event = match vibration_frequency {
+        1 => GameEvent::Resonate1,
+        2 => GameEvent::Resonate2,
+        3 => GameEvent::Resonate3,
+        4 => GameEvent::Resonate4,
+        5 => GameEvent::Resonate5,
+        6 => GameEvent::Resonate6,
+        7 => GameEvent::Resonate7,
+        8 => GameEvent::Resonate8,
+        9 => GameEvent::Resonate9,
+        10 => GameEvent::Resonate10,
+        11 => GameEvent::Resonate11,
+        12 => GameEvent::Resonate12,
+        13 => GameEvent::Resonate13,
+        14 => GameEvent::Resonate14,
+        15 => GameEvent::Resonate15,
+        _ => return,
+    };
+    for direction in BlockDirection::all() {
+        let relative_pos = pos.offset(direction.to_offset());
+        if world
+            .get_block(&relative_pos)
+            .has_tag(&tag::Block::MINECRAFT_VIBRATION_RESONATORS)
+        {
+            world.emit_game_event(resonance_event.name(), relative_pos.to_centered_f64());
         }
     }
 }
