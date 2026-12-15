@@ -47,6 +47,7 @@ jobs:
       - name: Build all 18 plugins into Horizon
         shell: pwsh
         run: |
+          (Get-Content -Raw community-tools/tools/build_server.py).Replace('def strip_api(manifest: Path):', "def strip_api(manifest: Path):`n    if not manifest.exists(): return") | Set-Content community-tools/tools/build_server.py -Encoding UTF8
           python community-tools/tools/build_server.py --horizon engine --mixins "$pwd/horizon-mixins/target/debug/horizon-mixins.exe" --ports ports --out out --build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (!(Test-Path out/stage/target/fast/horizon-client.exe)) { throw 'Windows server executable missing' }
