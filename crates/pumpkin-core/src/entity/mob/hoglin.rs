@@ -5,10 +5,12 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::sound::Sound;
+use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::{Block, BlockState};
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::Difficulty;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
@@ -16,15 +18,17 @@ use rand::RngExt;
 use crate::entity::mob::abstract_piglin::NAUSEA_DURATION_TICKS;
 use crate::entity::mob::conversion::{self, ConversionParams};
 use crate::entity::mob::hoglin_base;
-use crate::entity::mob::spawn::SpawnGroupData;
+use crate::entity::mob::spawn::{SpawnGroupData, SpawnRuleLevel};
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob},
     ai::goal::{
+        Controls, Goal,
         active_target::ActiveTargetGoal, breed::BreedGoal, look_around::RandomLookAroundGoal,
         look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, revenge::RevengeGoal,
         swim::SwimGoal, wander_around::WanderAroundGoal,
     },
+    ai::pathfinder::NavigatorGoal,
     mob::{Mob, MobEntity},
 };
 use crate::entity::{passive::animal::Animal, player::Player};
