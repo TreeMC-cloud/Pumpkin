@@ -39,10 +39,7 @@ fn resolve_papi(
 ) -> String {
     let name = player.name(host).unwrap_or_else(|| "玩家".to_string());
     let ping = player.latency(host).unwrap_or(0);
-    let pos = player
-        .entity()
-        .position(host)
-        .unwrap_or([0.0, 64.0, 0.0]);
+    let pos = player.entity().position(host).unwrap_or([0.0, 64.0, 0.0]);
     let bal = {
         let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
         get_balance(&mut s, player.uuid())
@@ -105,6 +102,7 @@ impl Hooks for Mod {
         event.commands.extend([
             mod_api::Command::new("menu"),
             mod_api::Command::new("menu <page:word>"),
+            mod_api::Command::op("essentials_menu_reload <config:text>", 4),
             mod_api::Command::new("ping"),
             mod_api::Command::new("serverinfo"),
             mod_api::Command::new("help_cn"),
@@ -128,6 +126,30 @@ impl Hooks for Mod {
             mod_api::Command::new("sb"),
             mod_api::Command::new("papi <text:text>"),
         ]);
+    }
+
+    fn right_click_item(
+        &self,
+        host: mod_api::HostSide,
+        event: &mut mod_api::RightClickItemEvent<'_>,
+    ) -> mod_api::Flow {
+        let mod_api::HostSide::Server(host) = host else {
+            return mod_api::Flow::Continue;
+        };
+        if !menu::is_clock(event.click.stack) {
+            return mod_api::Flow::Continue;
+        }
+        let player = host
+            .players()
+            .server_players()
+            .into_iter()
+            .find(|player| player.uuid() == event.click.player);
+        if let Some(player) = player {
+            menu::open(host, player, "main");
+            *event.cancellation_result = mod_api::InteractionResult::Consume;
+            return mod_api::Flow::Cancel;
+        }
+        mod_api::Flow::Continue
     }
 
     fn server_tick(
@@ -184,13 +206,31 @@ impl Hooks for Mod {
         };
 
         let reply: String = match cmd {
+            "essentials_menu_reload" => {
+                if !matches!(event.source, mod_api::CommandSource::Console { .. }) {
+                    return mod_api::Flow::Cancel;
+                }
+                let Some(mod_api::CommandArgumentValue::String(config)) =
+                    event.command.argument("config")
+                else {
+                    return mod_api::Flow::Cancel;
+                };
+                match menu::reload(config) {
+                    Ok(()) => "Essentials menu config applied".to_owned(),
+                    Err(error) => format!("Essentials menu config rejected: {error}"),
+                }
+            }
             "menu" => {
                 if let Some(player) = sender_player {
                     let page = match event.command.argument("page") {
                         Some(mod_api::CommandArgumentValue::String(page)) => page.as_str(),
                         _ => "main",
                     };
-                    menu::open(host, player, page);
+                    if page == "clock" {
+                        menu::give_clock(host, player);
+                    } else {
+                        menu::open(host, player, page);
+                    }
                 }
                 return mod_api::Flow::Cancel;
             }
@@ -238,7 +278,10 @@ impl Hooks for Mod {
                         dimension: dim_str.to_string(),
                         pos,
                     });
-                    format!("§a[主城] 已将主城出生点设为 ({:.1}, {:.1}, {:.1})。", pos[0], pos[1], pos[2])
+                    format!(
+                        "§a[主城] 已将主城出生点设为 ({:.1}, {:.1}, {:.1})。",
+                        pos[0], pos[1], pos[2]
+                    )
                 } else {
                     "§c[错误] 无法获取当前坐标。".to_string()
                 }
@@ -255,8 +298,13 @@ impl Hooks for Mod {
                         pos: [0.5, 64.0, 0.5],
                     })
                 };
-                if p.entity().teleport_to_level(host, &target.dimension, target.pos, None) {
-                    format!("§a[传送] 已传送至主城 ({:.1}, {:.1}, {:.1})。", target.pos[0], target.pos[1], target.pos[2])
+                if p.entity()
+                    .teleport_to_level(host, &target.dimension, target.pos, None)
+                {
+                    format!(
+                        "§a[传送] 已传送至主城 ({:.1}, {:.1}, {:.1})。",
+                        target.pos[0], target.pos[1], target.pos[2]
+                    )
                 } else {
                     "§c[错误] 传送失败，请确认目标坐标有效。".to_string()
                 }
@@ -279,7 +327,10 @@ impl Hooks for Mod {
                             pos,
                         },
                     );
-                    format!("§a[家] 已设置家 '{}' ({:.1}, {:.1}, {:.1})。", name, pos[0], pos[1], pos[2])
+                    format!(
+                        "§a[家] 已设置家 '{}' ({:.1}, {:.1}, {:.1})。",
+                        name, pos[0], pos[1], pos[2]
+                    )
                 } else {
                     "§c[错误] 无法获取当前坐标。".to_string()
                 }
@@ -299,8 +350,13 @@ impl Hooks for Mod {
                 };
                 match saved {
                     Some(home) => {
-                        if p.entity().teleport_to_level(host, &home.dimension, home.pos, None) {
-                            format!("§a[家] 已传送至 '{}' ({:.1}, {:.1}, {:.1})。", name, home.pos[0], home.pos[1], home.pos[2])
+                        if p.entity()
+                            .teleport_to_level(host, &home.dimension, home.pos, None)
+                        {
+                            format!(
+                                "§a[家] 已传送至 '{}' ({:.1}, {:.1}, {:.1})。",
+                                name, home.pos[0], home.pos[1], home.pos[2]
+                            )
                         } else {
                             "§c[家] 传送失败。".to_string()
                         }
@@ -318,7 +374,11 @@ impl Hooks for Mod {
                     _ => "default".to_string(),
                 };
                 let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-                if s.homes.get_mut(&p.uuid()).and_then(|m| m.remove(&name)).is_some() {
+                if s.homes
+                    .get_mut(&p.uuid())
+                    .and_then(|m| m.remove(&name))
+                    .is_some()
+                {
                     format!("§a[家] 已删除家坐标 '{}'。", name)
                 } else {
                     format!("§c[家] 未找到名为 '{}' 的家坐标。", name)
@@ -329,7 +389,9 @@ impl Hooks for Mod {
                     reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
                     return mod_api::Flow::Cancel;
                 };
-                let Some(mod_api::CommandArgumentValue::Player(target)) = event.command.argument("target").cloned() else {
+                let Some(mod_api::CommandArgumentValue::Player(target)) =
+                    event.command.argument("target").cloned()
+                else {
                     reply_to(host, sender_player, "§c[传送] 请指定在线玩家。");
                     return mod_api::Flow::Cancel;
                 };
@@ -368,8 +430,14 @@ impl Hooks for Mod {
                     return mod_api::Flow::Cancel;
                 };
                 if let Some(dest) = p.entity().position(host) {
-                    if from_player.entity().teleport_to_level(host, dim_str, dest, None) {
-                        let _ = from_player.tell(host, mod_api::Text::literal("§a[传送] 对方已同意，正在传送！"));
+                    if from_player
+                        .entity()
+                        .teleport_to_level(host, dim_str, dest, None)
+                    {
+                        let _ = from_player.tell(
+                            host,
+                            mod_api::Text::literal("§a[传送] 对方已同意，正在传送！"),
+                        );
                         "§a[传送] 已同意请求并完成传送！".to_string()
                     } else {
                         "§c[传送] 传送执行失败。".to_string()
@@ -392,7 +460,11 @@ impl Hooks for Mod {
             }
             "money" | "bal" => {
                 let Some(p) = sender_player else {
-                    reply_to(host, None, "§c[经济] 控制台无余额，请用 /eco give|take|set。");
+                    reply_to(
+                        host,
+                        None,
+                        "§c[经济] 控制台无余额，请用 /eco give|take|set。",
+                    );
                     return mod_api::Flow::Cancel;
                 };
                 let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
@@ -404,11 +476,15 @@ impl Hooks for Mod {
                     reply_to(host, None, "§c[经济] 仅玩家可转账。");
                     return mod_api::Flow::Cancel;
                 };
-                let Some(mod_api::CommandArgumentValue::Player(target)) = event.command.argument("target").cloned() else {
+                let Some(mod_api::CommandArgumentValue::Player(target)) =
+                    event.command.argument("target").cloned()
+                else {
                     reply_to(host, sender_player, "§c[经济] 请指定在线玩家。");
                     return mod_api::Flow::Cancel;
                 };
-                let Some(mod_api::CommandArgumentValue::Integer(amount)) = event.command.argument("amount").cloned() else {
+                let Some(mod_api::CommandArgumentValue::Integer(amount)) =
+                    event.command.argument("amount").cloned()
+                else {
                     reply_to(host, sender_player, "§c[经济] 请输入有效金额。");
                     return mod_api::Flow::Cancel;
                 };
@@ -429,19 +505,36 @@ impl Hooks for Mod {
                         let p_name = p.name(host).unwrap_or_else(|| "玩家".to_string());
                         let _ = target.tell(
                             host,
-                            mod_api::Text::literal(&format!("§a[经济] 收到 {} 转账 {} 金币。", p_name, amt)),
+                            mod_api::Text::literal(&format!(
+                                "§a[经济] 收到 {} 转账 {} 金币。",
+                                p_name, amt
+                            )),
                         );
-                        format!("§a[经济] 已向 {} 转账 {} 金币，剩余 {} 金币。", t_name, amt, cur - amt)
+                        format!(
+                            "§a[经济] 已向 {} 转账 {} 金币，剩余 {} 金币。",
+                            t_name,
+                            amt,
+                            cur - amt
+                        )
                     }
                 }
             }
             "eco" => {
-                let sub = event.command.literals.get(1).map(String::as_str).unwrap_or("");
-                let Some(mod_api::CommandArgumentValue::Player(target)) = event.command.argument("target").cloned() else {
+                let sub = event
+                    .command
+                    .literals
+                    .get(1)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let Some(mod_api::CommandArgumentValue::Player(target)) =
+                    event.command.argument("target").cloned()
+                else {
                     reply_to(host, sender_player, "§c[经济] 请指定在线玩家。");
                     return mod_api::Flow::Cancel;
                 };
-                let Some(mod_api::CommandArgumentValue::Integer(amount)) = event.command.argument("amount").cloned() else {
+                let Some(mod_api::CommandArgumentValue::Integer(amount)) =
+                    event.command.argument("amount").cloned()
+                else {
                     reply_to(host, sender_player, "§c[经济] 请输入整数金额。");
                     return mod_api::Flow::Cancel;
                 };

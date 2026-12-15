@@ -1,4 +1,126 @@
 use mod_api::{Compound, PlayerRef, ServerHost, Tag, Text};
+use std::sync::Mutex;
+
+const CLOCK_MARKER: &str = "horizon_essentials_menu_clock";
+
+pub(crate) fn is_clock(stack: &mod_api::ItemStack) -> bool {
+    let Some(components) = stack.components() else {
+        return false;
+    };
+    let Some(Tag::Compound(data)) = components.as_nbt().get("minecraft:custom_data") else {
+        return false;
+    };
+    matches!(data.get(CLOCK_MARKER), Some(Tag::Byte(1)))
+}
+
+pub(crate) fn give_clock(host: &mut dyn ServerHost, player: PlayerRef) {
+    let id = mod_api::Identifier::parse("minecraft:clock").expect("valid identifier");
+    let Some(mut clock) = host
+        .items()
+        .item_key(&id)
+        .and_then(|key| mod_api::ItemStack::new(key, 1).ok())
+    else {
+        let _ = player.tell(host, Text::literal("旅行时钟暂时无法领取。"));
+        return;
+    };
+    let patch = Compound::from([(
+        "minecraft:custom_data".into(),
+        Tag::compound([(CLOCK_MARKER, Tag::Byte(1))]),
+    )]);
+    let name = Text::literal("旅行时钟");
+    let lore = [Text::literal("右键打开旅行者手册")];
+    let result = clock.apply_components(&patch).is_ok()
+        && clock.set_display(host, Some(&name), &lore).is_ok()
+        && player.give_stack(host, clock).is_ok();
+    let message = if result {
+        "已领取旅行时钟。手持它右键打开菜单。"
+    } else {
+        "领取失败，请检查背包空间。"
+    };
+    let _ = player.tell(host, Text::literal(message));
+}
+
+const DEFAULT_CONFIG: &str = include_str!("../menu.conf");
+static CONFIG: Mutex<Option<MenuConfig>> = Mutex::new(None);
+const LINKS: &[(&str, &str)] = &[
+    ("spawn", "/spawn"),
+    ("homes", "/menu homes"),
+    ("teleport", "/menu teleport"),
+    ("economy", "/menu economy"),
+    ("info", "/menu info"),
+];
+
+struct MenuConfig {
+    title: String,
+    description: String,
+    buttons: Vec<(String, &'static str)>,
+}
+
+fn parse_config(input: &str) -> Result<MenuConfig, usize> {
+    let mut title = None;
+    let mut description = None;
+    let mut buttons = Vec::new();
+    for (index, line) in input.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let error = index + 1;
+        let (key, value) = line.split_once('=').ok_or(error)?;
+        let value = value.trim();
+        if value.is_empty() || value.chars().count() > 60 || value.chars().any(char::is_control) {
+            return Err(error);
+        }
+        match key.trim() {
+            "title" if title.is_none() => title = Some(value.to_owned()),
+            "description" if description.is_none() => description = Some(value.to_owned()),
+            key => {
+                let (_, command) = LINKS.iter().find(|(id, _)| *id == key).ok_or(error)?;
+                if buttons.iter().any(|(_, existing)| existing == command) {
+                    return Err(error);
+                }
+                buttons.push((value.to_owned(), *command));
+            }
+        }
+    }
+    if buttons.is_empty() {
+        return Err(0);
+    }
+    Ok(MenuConfig {
+        title: title.ok_or(0usize)?,
+        description: description.ok_or(0usize)?,
+        buttons,
+    })
+}
+
+pub(crate) fn reload(encoded: &str) -> Result<(), String> {
+    if encoded.len() > 8192 || !encoded.is_ascii() || encoded.len() % 2 != 0 {
+        return Err("Invalid menu configuration payload".into());
+    }
+    let bytes = (0..encoded.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "Invalid menu configuration payload")?;
+    let input = std::str::from_utf8(&bytes).map_err(|_| "Expected UTF-8")?;
+    let next = parse_config(input).map_err(|line| {
+        if line == 0 {
+            "Menu requires title, description and at least one button".to_owned()
+        } else {
+            format!("Invalid menu configuration at line {line}")
+        }
+    })?;
+    *CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
+    Ok(())
+}
+
+fn styled(value: &str, color: &str, bold: bool) -> Tag {
+    Tag::compound([
+        ("text", s(value)),
+        ("color", s(color)),
+        ("bold", Tag::Byte(i8::from(bold))),
+    ])
+}
 
 fn s(value: &str) -> Tag {
     Tag::String(value.into())
@@ -6,7 +128,7 @@ fn s(value: &str) -> Tag {
 
 fn button(label: &str, kind: &str, field: &str, value: &str) -> Tag {
     Tag::compound([
-        ("label", s(label)),
+        ("label", styled(label, "aqua", true)),
         ("width", Tag::Int(280)),
         (
             "action",
@@ -41,7 +163,7 @@ fn form(
 ) -> Compound {
     let mut dialog = Compound::from([
         ("type".into(), s("minecraft:multi_action")),
-        ("title".into(), s(title)),
+        ("title".into(), styled(title, "gold", true)),
         ("columns".into(), Tag::Int(1)),
         ("can_close_with_escape".into(), Tag::Byte(1)),
         ("pause".into(), Tag::Byte(0)),
@@ -50,7 +172,7 @@ fn form(
             "body".into(),
             Tag::compound([
                 ("type", s("minecraft:plain_message")),
-                ("contents", s(description)),
+                ("contents", styled(description, "gray", false)),
                 ("width", Tag::Int(280)),
             ]),
         ),
@@ -99,22 +221,19 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
     let name = ("name", "家的名称（一个词）", 32);
     let dialog = match key {
         "main" => {
-            let mut actions = vec![
-                command("回到主城", "/spawn"),
-                command("我的家", "/menu homes"),
-                command("玩家传送", "/menu teleport"),
-                command("金币与转账", "/menu economy"),
-                command("服务器与设置", "/menu info"),
-            ];
+            let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+            let defaults = parse_config(DEFAULT_CONFIG).expect("embedded menu config is valid");
+            let config = config.as_ref().unwrap_or(&defaults);
+            let mut actions: Vec<_> = config
+                .buttons
+                .iter()
+                .map(|(label, line)| command(label, line))
+                .collect();
+            actions.push(command("领取旅行时钟", "/menu clock"));
             if admin {
                 actions.push(command("管理工具", "/menu admin"));
             }
-            form(
-                "Horizon 服务菜单",
-                "点击一项即可使用。按返回键关闭菜单。",
-                &[],
-                actions,
-            )
+            form(&config.title, &config.description, &[], actions)
         }
         "homes" => page(
             "我的家",
