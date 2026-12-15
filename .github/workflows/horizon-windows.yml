@@ -1,0 +1,57 @@
+name: Horizon Windows plugin build
+
+on:
+  push:
+    branches:
+      - horizon-plugin-build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch pinned sources
+        shell: pwsh
+        run: |
+          foreach ($source in (Get-Content sources.lock.json -Raw | ConvertFrom-Json)) {
+            git init -q $source.path
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            git -C $source.path fetch --depth 1 $source.url $source.revision
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            git -C $source.path checkout -q --detach FETCH_HEAD
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Apply Simplified Chinese resources
+        shell: pwsh
+        run: |
+          $root = (Resolve-Path localization).Path
+          foreach ($file in (Get-ChildItem $root -File -Recurse)) {
+            $relative = [IO.Path]::GetRelativePath($root, $file.FullName)
+            $target = Join-Path ports $relative
+            if (!(Test-Path -LiteralPath $target -PathType Leaf)) { throw "Unknown localization target $relative" }
+            Copy-Item -LiteralPath $file.FullName -Destination $target
+          }
+      - name: Build mixin tool
+        working-directory: horizon-mixins
+        run: cargo build --locked
+      - name: Build all 18 plugins into Horizon
+        shell: pwsh
+        run: |
+          python community-tools/tools/build_server.py --horizon engine --mixins "$pwd/horizon-mixins/target/debug/horizon-mixins.exe" --ports ports --out out --build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Test-Path out/stage/target/fast/horizon-client.exe)) { throw 'Windows server executable missing' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horizon-server-plugins-windows
+          path: out/stage/target/fast/horizon-client.exe
+          if-no-files-found: error
