@@ -48,14 +48,15 @@ jobs:
       - name: Build mixin tool
         working-directory: horizon-mixins
         run: cargo build --locked
-      - name: Build Horizon with 17 configured plugins
+      - name: Build Horizon with all 18 plugins
         shell: pwsh
         run: |
           $bs = Get-Content -Raw community-tools/tools/build_server.py
-          $bs = $bs.Replace('"horizonbot": ("horizon-bot", ""), ', '')
+          python compat/port_horizon_bot.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $bs = $bs.Replace('"horizonvc": ("horizon-vc", "")', '"horizonvc": ("horizon-vc", "mixins/horizonvc")')
           $bs = $bs -replace '(?m)^\s*\("horizonvc", "horizon-vc", "bridge".*\r?\n', "`n"
-          if ($bs.Contains('"horizon-bot"') -or $bs.Contains('"horizon-vc", "bridge"') -or !$bs.Contains('"horizon-vc", "mixins/horizonvc"')) {
+          if (!$bs.Contains('"horizon-bot"') -or $bs.Contains('"horizon-vc", "bridge"') -or !$bs.Contains('"horizon-vc", "mixins/horizonvc"')) {
             throw 'The pinned community builder no longer matches the expected plugin layout'
           }
           $bs | Set-Content community-tools/tools/build_server.py -Encoding UTF8
