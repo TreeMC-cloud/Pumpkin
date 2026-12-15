@@ -457,8 +457,9 @@ mod tests {
     /// Test encoding with compression
     #[tokio::test]
     async fn encode_with_compression() -> Result<(), Box<dyn std::error::Error>> {
-        // Create a CStatusResponse packet
-        let packet = CStatusResponse::new("{\"description\": \"A Minecraft Server\"}".to_string());
+        // Use a repetitive payload that compresses well on every platform.
+        let description = "A Minecraft Server ".repeat(20);
+        let packet = CStatusResponse::new(format!("{{\"description\": \"{description}\"}}"));
 
         // Build the packet with compression enabled
         let packet_bytes = build_packet_with_encoder(&packet, Some((0, 6)), None).await?;
