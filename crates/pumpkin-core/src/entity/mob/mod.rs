@@ -562,7 +562,11 @@ impl MobEntity {
 
         if !self.living_entity.entity.has_vehicle()
             && !self.living_entity.entity.has_passengers()
-            && self.living_entity.last_hurt_by_player_memory_time.load(Relaxed) <= 0
+            && self
+                .living_entity
+                .last_hurt_by_player_memory_time
+                .load(Relaxed)
+                <= 0
         {
             let world = self.living_entity.entity.world.load();
             let pos = self.living_entity.entity.pos.load();
