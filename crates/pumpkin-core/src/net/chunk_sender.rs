@@ -24,8 +24,8 @@ use crate::net::ClientPlatform;
 use crate::net::java::Enqueued;
 
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
-const MAX_CHUNKS_PER_TICK: f32 = 64.0;
-const INITIAL_CHUNKS_PER_TICK: f32 = 9.0;
+const MAX_CHUNKS_PER_TICK: f32 = 8.0;
+const INITIAL_CHUNKS_PER_TICK: f32 = 4.0;
 const MAX_CONCURRENT_BATCHES: u16 = 10;
 /// Encode attempts per chunk before a Bedrock dispatch is given up on.
 const MAX_ENCODE_ATTEMPTS: u8 = 3;
