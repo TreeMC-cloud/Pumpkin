@@ -58,8 +58,11 @@ impl BlockBehaviour for DaylightDetectorBlock {
     }
 
     fn get_weak_redstone_power(&self, args: GetRedstonePowerArgs<'_>) -> u8 {
+        if args.block.id != pumpkin_data::Block::DAYLIGHT_DETECTOR.id {
+            return 0;
+        }
         let props = DaylightDetectorProperties::from_state_id(args.state.id);
-        props.power
+        props.power.min(15)
     }
 
     fn emits_redstone_power(&self, _args: EmitsRedstonePowerArgs<'_>) -> bool {
