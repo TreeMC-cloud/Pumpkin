@@ -180,6 +180,13 @@ fn form(
         ("pause".into(), Tag::Byte(0)),
         ("after_action".into(), s("close")),
         (
+            "exit_action".into(),
+            Tag::compound([
+                ("label", styled("关闭菜单", "gray", false)),
+                ("width", Tag::Int(280)),
+            ]),
+        ),
+        (
             "body".into(),
             Tag::compound([
                 ("type", s("minecraft:plain_message")),
