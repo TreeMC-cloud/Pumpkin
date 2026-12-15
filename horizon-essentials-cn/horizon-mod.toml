@@ -1,0 +1,7 @@
+id = "horizon_essentials_cn"
+name = "Horizon 中文基础插件"
+version = "0.1.0"
+description = "Horizon 26.3 中文基础指令插件 (/ping, /serverinfo, /spawn, /home, /tpa)"
+api = "0.2"
+side = "server"
+capabilities = ["registries"]

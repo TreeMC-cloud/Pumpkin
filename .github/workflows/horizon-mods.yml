@@ -1,0 +1,40 @@
+name: Horizon Server Plugins (WASM)
+
+on:
+  push:
+    branches: [horizon-mods-build]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/cache@v4
+        id: cache-cli
+        with:
+          path: ~/.cargo/bin/cargo-horizon-mod
+          key: cargo-horizon-mod-7ec3f5b46c
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            horizon-essentials-cn/.horizon
+            horizon-essentials-cn/target
+          key: cargo-build-7ec3f5b46c-${{ hashFiles('horizon-essentials-cn/Cargo.toml', 'horizon-essentials-cn/Cargo.lock') }}
+          restore-keys: |
+            cargo-build-7ec3f5b46c-
+      - name: Install cargo-horizon-mod
+        if: steps.cache-cli.outputs.cache-hit != 'true'
+        run: cargo install --locked --git https://github.com/horizon-rust/horizon --rev 7ec3f5b46c2cd06bff377e8080bffef3e7edff19 cargo-horizon-mod
+      - name: Build .hmod with cargo-horizon-mod
+        working-directory: horizon-essentials-cn
+        run: cargo horizon-mod build --wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horizon-essentials-cn-hmod
+          path: horizon-essentials-cn/target/horizon-mod/*.hmod

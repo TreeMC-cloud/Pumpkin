@@ -1,0 +1,14 @@
+[package]
+name = "horizon-essentials-cn"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[package.metadata.horizon]
+sdk = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }

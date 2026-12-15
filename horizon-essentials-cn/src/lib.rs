@@ -1,0 +1,492 @@
+use mod_api::Hooks;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Clone, Debug)]
+pub struct SavedPos {
+    pub dimension: String,
+    pub pos: [f64; 3],
+}
+
+#[derive(Default)]
+struct PluginState {
+    homes: HashMap<u128, HashMap<String, SavedPos>>,
+    tpa_requests: HashMap<u128, u128>,
+    spawn: Option<SavedPos>,
+    balances: HashMap<u128, i64>,
+    sidebar_hidden: HashSet<u128>,
+    tick_counter: u64,
+}
+
+static STATE: OnceLock<Mutex<PluginState>> = OnceLock::new();
+
+fn state() -> &'static Mutex<PluginState> {
+    STATE.get_or_init(|| Mutex::new(PluginState::default()))
+}
+
+fn get_balance(s: &mut PluginState, uuid: u128) -> i64 {
+    *s.balances.entry(uuid).or_insert(100)
+}
+
+fn resolve_papi(
+    template: &str,
+    host: &dyn mod_api::ServerHost,
+    player: mod_api::PlayerRef,
+    online_count: usize,
+    max_players: u32,
+) -> String {
+    let name = player.name(host).unwrap_or_else(|| "玩家".to_string());
+    let ping = player.latency(host).unwrap_or(0);
+    let pos = player
+        .entity()
+        .position(host)
+        .unwrap_or([0.0, 64.0, 0.0]);
+    let bal = {
+        let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+        get_balance(&mut s, player.uuid())
+    };
+    template
+        .replace("%player_name%", &name)
+        .replace("%player_ping%", &ping.to_string())
+        .replace("%player_x%", &format!("{:.1}", pos[0]))
+        .replace("%player_y%", &format!("{:.1}", pos[1]))
+        .replace("%player_z%", &format!("{:.1}", pos[2]))
+        .replace("%server_online%", &online_count.to_string())
+        .replace("%server_max_players%", &max_players.to_string())
+        .replace("%eco_balance%", &bal.to_string())
+        .replace("%vault_balance%", &bal.to_string())
+}
+
+fn build_sidebar(
+    host: &dyn mod_api::ServerHost,
+    player: mod_api::PlayerRef,
+    online_count: usize,
+    max_players: u32,
+) -> mod_api::Sidebar {
+    let title = mod_api::Text::literal("§6§lHorizon 中文服");
+    let templates = [
+        "§7玩家: §f%player_name%",
+        "§7金币: §e%eco_balance% 币",
+        "§7延迟: §a%player_ping% ms",
+        "§7在线: §b%server_online%/%server_max_players%",
+        "§7坐标: §f%player_x%, %player_y%, %player_z%",
+        "§8输入 /help_cn 查看指令",
+    ];
+    let lines = templates
+        .into_iter()
+        .map(|left| {
+            let rendered = resolve_papi(left, host, player, online_count, max_players);
+            mod_api::SidebarLine::new(mod_api::Text::literal(&rendered), None)
+        })
+        .collect();
+    mod_api::Sidebar::new(title, lines)
+}
+
+fn reply_to(host: &mut dyn mod_api::ServerHost, sender: Option<mod_api::PlayerRef>, msg: &str) {
+    if let Some(p) = sender {
+        let _ = p.tell(host, mod_api::Text::literal(msg));
+    } else {
+        let _ = host.messages().broadcast(mod_api::Text::literal(msg));
+    }
+}
+
+#[derive(Default)]
+pub struct Mod;
+
+#[mod_api::horizon_mod]
+impl Hooks for Mod {
+    fn register_commands(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::RegisterCommandsEvent<'_>,
+    ) {
+        event.commands.extend([
+            mod_api::Command::new("ping"),
+            mod_api::Command::new("serverinfo"),
+            mod_api::Command::new("help_cn"),
+            mod_api::Command::new("spawn"),
+            mod_api::Command::op("setspawn", 2),
+            mod_api::Command::new("sethome"),
+            mod_api::Command::new("sethome <name:word>"),
+            mod_api::Command::new("home"),
+            mod_api::Command::new("home <name:word>"),
+            mod_api::Command::new("delhome"),
+            mod_api::Command::new("delhome <name:word>"),
+            mod_api::Command::new("tpa <target:player>"),
+            mod_api::Command::new("tpaccept"),
+            mod_api::Command::new("tpdeny"),
+            mod_api::Command::new("money"),
+            mod_api::Command::new("bal"),
+            mod_api::Command::new("pay <target:player> <amount:integer>"),
+            mod_api::Command::op("eco give <target:player> <amount:integer>", 2),
+            mod_api::Command::op("eco take <target:player> <amount:integer>", 2),
+            mod_api::Command::op("eco set <target:player> <amount:integer>", 2),
+            mod_api::Command::new("sb"),
+            mod_api::Command::new("papi <text:text>"),
+        ]);
+    }
+
+    fn server_tick(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        _: &mut mod_api::ServerTickEvent<'_>,
+    ) {
+        let should_update = {
+            let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+            s.tick_counter += 1;
+            s.tick_counter % 20 == 0
+        };
+        if !should_update {
+            return;
+        }
+        let levels = host.levels().list_levels();
+        let mut online = Vec::new();
+        for lvl in levels {
+            if let Some(players) = lvl.online_players(host) {
+                online.extend(players);
+            }
+        }
+        let online_count = online.len();
+        let max_players = host.server_max_players().unwrap_or(20);
+        for player in online {
+            let hidden = {
+                let s = state().lock().unwrap_or_else(|e| e.into_inner());
+                s.sidebar_hidden.contains(&player.uuid())
+            };
+            if !hidden {
+                let sb = build_sidebar(host, player, online_count, max_players);
+                let _ = player.set_sidebar(host, Some(sb));
+            }
+        }
+    }
+
+    fn run_mod_command(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::RunModCommandEvent<'_>,
+    ) -> mod_api::Flow {
+        let cmd = match event.command.literals.first().map(String::as_str) {
+            Some(c) => c,
+            None => return mod_api::Flow::Continue,
+        };
+        let sender_player = match event.source {
+            mod_api::CommandSource::Player { player, .. } => Some(*player),
+            _ => None,
+        };
+        let dim_str = match event.command.dimension {
+            mod_api::DimensionKey::NETHER => "minecraft:the_nether",
+            mod_api::DimensionKey::END => "minecraft:the_end",
+            _ => "minecraft:overworld",
+        };
+
+        let reply: String = match cmd {
+            "ping" => {
+                if let Some(p) = sender_player {
+                    let ms = p.latency(host).unwrap_or(0);
+                    format!("§a[系统] Pong! 当前延迟: {} ms", ms)
+                } else {
+                    "§a[系统] Pong! 服务器响应正常。".to_string()
+                }
+            }
+            "serverinfo" => {
+                let max_p = host.server_max_players().unwrap_or(20);
+                let mut count = 0usize;
+                for lvl in host.levels().list_levels() {
+                    if let Some(ps) = lvl.online_players(host) {
+                        count += ps.len();
+                    }
+                }
+                format!(
+                    "§b[服务器信息] Horizon 26.3 | 中文插件套件 v0.2.0 | 在线: {}/{}",
+                    count, max_p
+                )
+            }
+            "help_cn" => concat!(
+                "§e=== Horizon 中文基础指令 ===\n",
+                "§a/ping §7- 查看实时延迟 | §a/serverinfo §7- 服务器信息\n",
+                "§a/spawn §7- 回主城 | §a/setspawn §7- 设主城(OP)\n",
+                "§a/sethome [名] §7- 设家 | §a/home [名] §7- 回家 | §a/delhome [名] §7- 删家\n",
+                "§a/tpa <玩家> §7- 请求传送 | §a/tpaccept §7/ §a/tpdeny\n",
+                "§a/money §7(§a/bal§7) - 查余额 | §a/pay <玩家> <金额> §7- 转账\n",
+                "§a/eco give|take|set <玩家> <金额> §7- 管理经济(OP)\n",
+                "§a/sb §7- 开关侧边栏记分板 | §a/papi <文本> §7- 测试PAPI变量"
+            )
+            .to_string(),
+            "setspawn" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
+                    return mod_api::Flow::Cancel;
+                };
+                if let Some(pos) = p.entity().position(host) {
+                    let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+                    s.spawn = Some(SavedPos {
+                        dimension: dim_str.to_string(),
+                        pos,
+                    });
+                    format!("§a[主城] 已将主城出生点设为 ({:.1}, {:.1}, {:.1})。", pos[0], pos[1], pos[2])
+                } else {
+                    "§c[错误] 无法获取当前坐标。".to_string()
+                }
+            }
+            "spawn" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
+                    return mod_api::Flow::Cancel;
+                };
+                let target = {
+                    let s = state().lock().unwrap_or_else(|e| e.into_inner());
+                    s.spawn.clone().unwrap_or(SavedPos {
+                        dimension: "minecraft:overworld".to_string(),
+                        pos: [0.5, 64.0, 0.5],
+                    })
+                };
+                if p.entity().teleport_to_level(host, &target.dimension, target.pos, None) {
+                    format!("§a[传送] 已传送至主城 ({:.1}, {:.1}, {:.1})。", target.pos[0], target.pos[1], target.pos[2])
+                } else {
+                    "§c[错误] 传送失败，请确认目标坐标有效。".to_string()
+                }
+            }
+            "sethome" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
+                    return mod_api::Flow::Cancel;
+                };
+                let name = match event.command.argument("name") {
+                    Some(mod_api::CommandArgumentValue::String(v)) => v.clone(),
+                    _ => "default".to_string(),
+                };
+                if let Some(pos) = p.entity().position(host) {
+                    let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+                    s.homes.entry(p.uuid()).or_default().insert(
+                        name.clone(),
+                        SavedPos {
+                            dimension: dim_str.to_string(),
+                            pos,
+                        },
+                    );
+                    format!("§a[家] 已设置家 '{}' ({:.1}, {:.1}, {:.1})。", name, pos[0], pos[1], pos[2])
+                } else {
+                    "§c[错误] 无法获取当前坐标。".to_string()
+                }
+            }
+            "home" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
+                    return mod_api::Flow::Cancel;
+                };
+                let name = match event.command.argument("name") {
+                    Some(mod_api::CommandArgumentValue::String(v)) => v.clone(),
+                    _ => "default".to_string(),
+                };
+                let saved = {
+                    let s = state().lock().unwrap_or_else(|e| e.into_inner());
+                    s.homes.get(&p.uuid()).and_then(|m| m.get(&name)).cloned()
+                };
+                match saved {
+                    Some(home) => {
+                        if p.entity().teleport_to_level(host, &home.dimension, home.pos, None) {
+                            format!("§a[家] 已传送至 '{}' ({:.1}, {:.1}, {:.1})。", name, home.pos[0], home.pos[1], home.pos[2])
+                        } else {
+                            "§c[家] 传送失败。".to_string()
+                        }
+                    }
+                    None => format!("§c[家] 未找到名为 '{}' 的家坐标。", name),
+                }
+            }
+            "delhome" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
+                    return mod_api::Flow::Cancel;
+                };
+                let name = match event.command.argument("name") {
+                    Some(mod_api::CommandArgumentValue::String(v)) => v.clone(),
+                    _ => "default".to_string(),
+                };
+                let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+                if s.homes.get_mut(&p.uuid()).and_then(|m| m.remove(&name)).is_some() {
+                    format!("§a[家] 已删除家坐标 '{}'。", name)
+                } else {
+                    format!("§c[家] 未找到名为 '{}' 的家坐标。", name)
+                }
+            }
+            "tpa" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
+                    return mod_api::Flow::Cancel;
+                };
+                let Some(mod_api::CommandArgumentValue::Player(target)) = event.command.argument("target").cloned() else {
+                    reply_to(host, sender_player, "§c[传送] 请指定在线玩家。");
+                    return mod_api::Flow::Cancel;
+                };
+                if target.uuid() == p.uuid() {
+                    "§c[传送] 不能向自己发送传送请求。".to_string()
+                } else {
+                    let from_name = p.name(host).unwrap_or_else(|| "玩家".to_string());
+                    let to_name = target.name(host).unwrap_or_else(|| "玩家".to_string());
+                    let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+                    s.tpa_requests.insert(target.uuid(), p.uuid());
+                    let _ = target.tell(
+                        host,
+                        mod_api::Text::literal(&format!(
+                            "§a[传送] {} 请求传送到你身边，输入 /tpaccept 同意或 /tpdeny 拒绝。",
+                            from_name
+                        )),
+                    );
+                    format!("§a[传送] 已向 {} 发送传送请求。", to_name)
+                }
+            }
+            "tpaccept" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
+                    return mod_api::Flow::Cancel;
+                };
+                let req_uuid = {
+                    let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+                    s.tpa_requests.remove(&p.uuid())
+                };
+                let Some(from_uuid) = req_uuid else {
+                    reply_to(host, sender_player, "§c[传送] 当前没有待处理的传送请求。");
+                    return mod_api::Flow::Cancel;
+                };
+                let Some(from_player) = host.player(from_uuid) else {
+                    reply_to(host, sender_player, "§c[传送] 请求方已离线。");
+                    return mod_api::Flow::Cancel;
+                };
+                if let Some(dest) = p.entity().position(host) {
+                    if from_player.entity().teleport_to_level(host, dim_str, dest, None) {
+                        let _ = from_player.tell(host, mod_api::Text::literal("§a[传送] 对方已同意，正在传送！"));
+                        "§a[传送] 已同意请求并完成传送！".to_string()
+                    } else {
+                        "§c[传送] 传送执行失败。".to_string()
+                    }
+                } else {
+                    "§c[传送] 无法获取目标位置。".to_string()
+                }
+            }
+            "tpdeny" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
+                    return mod_api::Flow::Cancel;
+                };
+                let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+                if s.tpa_requests.remove(&p.uuid()).is_some() {
+                    "§e[传送] 已拒绝传送请求。".to_string()
+                } else {
+                    "§c[传送] 当前没有待处理的传送请求。".to_string()
+                }
+            }
+            "money" | "bal" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[经济] 控制台无余额，请用 /eco give|take|set。");
+                    return mod_api::Flow::Cancel;
+                };
+                let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+                let bal = get_balance(&mut s, p.uuid());
+                format!("§e[经济] 当前余额: §6{} 金币", bal)
+            }
+            "pay" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[经济] 仅玩家可转账。");
+                    return mod_api::Flow::Cancel;
+                };
+                let Some(mod_api::CommandArgumentValue::Player(target)) = event.command.argument("target").cloned() else {
+                    reply_to(host, sender_player, "§c[经济] 请指定在线玩家。");
+                    return mod_api::Flow::Cancel;
+                };
+                let Some(mod_api::CommandArgumentValue::Integer(amount)) = event.command.argument("amount").cloned() else {
+                    reply_to(host, sender_player, "§c[经济] 请输入有效金额。");
+                    return mod_api::Flow::Cancel;
+                };
+                if amount <= 0 || target.uuid() == p.uuid() {
+                    "§c[经济] 转账金额必须大于 0 且不能转给自己。".to_string()
+                } else {
+                    let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+                    let cur = get_balance(&mut s, p.uuid());
+                    let amt = i64::from(amount);
+                    if cur < amt {
+                        format!("§c[经济] 余额不足（当前 {} 金币）。", cur)
+                    } else {
+                        s.balances.insert(p.uuid(), cur - amt);
+                        let t_cur = get_balance(&mut s, target.uuid());
+                        s.balances.insert(target.uuid(), t_cur + amt);
+                        drop(s);
+                        let t_name = target.name(host).unwrap_or_else(|| "玩家".to_string());
+                        let p_name = p.name(host).unwrap_or_else(|| "玩家".to_string());
+                        let _ = target.tell(
+                            host,
+                            mod_api::Text::literal(&format!("§a[经济] 收到 {} 转账 {} 金币。", p_name, amt)),
+                        );
+                        format!("§a[经济] 已向 {} 转账 {} 金币，剩余 {} 金币。", t_name, amt, cur - amt)
+                    }
+                }
+            }
+            "eco" => {
+                let sub = event.command.literals.get(1).map(String::as_str).unwrap_or("");
+                let Some(mod_api::CommandArgumentValue::Player(target)) = event.command.argument("target").cloned() else {
+                    reply_to(host, sender_player, "§c[经济] 请指定在线玩家。");
+                    return mod_api::Flow::Cancel;
+                };
+                let Some(mod_api::CommandArgumentValue::Integer(amount)) = event.command.argument("amount").cloned() else {
+                    reply_to(host, sender_player, "§c[经济] 请输入整数金额。");
+                    return mod_api::Flow::Cancel;
+                };
+                let amt = i64::from(amount);
+                let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+                let cur = get_balance(&mut s, target.uuid());
+                let next = match sub {
+                    "give" => (cur + amt).max(0),
+                    "take" => (cur - amt).max(0),
+                    "set" => amt.max(0),
+                    _ => return mod_api::Flow::Continue,
+                };
+                s.balances.insert(target.uuid(), next);
+                drop(s);
+                let t_name = target.name(host).unwrap_or_else(|| "玩家".to_string());
+                format!("§a[经济] 已将 {} 的余额调整为 {} 金币。", t_name, next)
+            }
+            "sb" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[记分板] 仅玩家可切换侧边栏。");
+                    return mod_api::Flow::Cancel;
+                };
+                let hidden = {
+                    let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+                    if s.sidebar_hidden.remove(&p.uuid()) {
+                        false
+                    } else {
+                        s.sidebar_hidden.insert(p.uuid());
+                        true
+                    }
+                };
+                if hidden {
+                    let _ = p.set_sidebar(host, None);
+                    "§e[记分板] 已隐藏侧边栏。".to_string()
+                } else {
+                    "§a[记分板] 已开启侧边栏（支持 PAPI 变量实时刷新）。".to_string()
+                }
+            }
+            "papi" => {
+                let Some(p) = sender_player else {
+                    reply_to(host, None, "§c[PAPI] 仅玩家可测试变量。");
+                    return mod_api::Flow::Cancel;
+                };
+                let text = match event.command.argument("text") {
+                    Some(mod_api::CommandArgumentValue::String(v)) => v.clone(),
+                    _ => "%player_name% | %eco_balance% | %player_ping%ms".to_string(),
+                };
+                let max_p = host.server_max_players().unwrap_or(20);
+                let mut count = 0usize;
+                for lvl in host.levels().list_levels() {
+                    if let Some(ps) = lvl.online_players(host) {
+                        count += ps.len();
+                    }
+                }
+                let out = resolve_papi(&text, &*host, p, count, max_p);
+                format!("§b[PAPI] §f{}", out)
+            }
+            _ => return mod_api::Flow::Continue,
+        };
+        reply_to(host, sender_player, &reply);
+        mod_api::Flow::Cancel
+    }
+}
