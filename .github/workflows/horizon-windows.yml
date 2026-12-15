@@ -50,6 +50,7 @@ jobs:
           $bs = Get-Content -Raw community-tools/tools/build_server.py
           $bs = $bs.Replace('def strip_api(manifest: Path):', "def strip_api(manifest: Path):`n    if not manifest.exists(): return")
           $bs = $bs.Replace('def copy(src, dst):', "def copy(src, dst):`n    if not Path(src).exists(): return")
+          $bs = $bs.Replace('    text = cargo.read_text()', "    if not cargo.exists(): continue`n    text = cargo.read_text()")
           $bs | Set-Content community-tools/tools/build_server.py -Encoding UTF8
           python community-tools/tools/build_server.py --horizon engine --mixins "$pwd/horizon-mixins/target/debug/horizon-mixins.exe" --ports ports --out out --build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
