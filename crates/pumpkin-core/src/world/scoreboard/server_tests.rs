@@ -351,9 +351,9 @@ async fn a_player_between_two_worlds_gets_the_scoreboard_packets() -> TestResult
     let mut traveller = Client::join(&server, overworld, 1)?;
     // A change of world takes the player out of the old world's list first. A respawn in
     // another dimension unloads the old chunks before the new world's list has the player.
-    let player = &traveller.player;
+    let player = traveller.player.clone();
     overworld
-        .remove_player(player, false)
+        .remove_player(&player, false)
         .await
         .ok_or("player1 is not in the overworld")?;
     let name = &player.gameprofile.name;
@@ -372,7 +372,7 @@ async fn a_player_between_two_worlds_gets_the_scoreboard_packets() -> TestResult
     scoreboard(nether).add_team(nether, team("red", &[]));
     let created = ("red".to_string(), TeamMethod::Create as u8);
     assert_eq!(traveller.team_changes().await?, [created]);
-    server.remove_player(player);
+    server.remove_player(&player);
     assert!(server.get_player_by_name(name).is_none());
     assert!(server.get_player_by_uuid(id).is_none());
     assert!(server.get_all_players().is_empty());
