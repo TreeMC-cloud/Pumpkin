@@ -560,7 +560,10 @@ impl MobEntity {
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);
         let entity_id = self.living_entity.entity.entity_id;
 
-        if !self.living_entity.entity.has_vehicle() && !self.living_entity.entity.has_passengers() {
+        if !self.living_entity.entity.has_vehicle()
+            && !self.living_entity.entity.has_passengers()
+            && self.living_entity.last_hurt_by_player_memory_time.load(Relaxed) <= 0
+        {
             let world = self.living_entity.entity.world.load();
             let pos = self.living_entity.entity.pos.load();
             let players = world.players.load();
