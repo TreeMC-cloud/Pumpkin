@@ -156,6 +156,31 @@ impl Hooks for Mod {
         mod_api::Flow::Continue
     }
 
+    fn player_logged_in(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::PlayerLoggedInEvent<'_>,
+    ) {
+        menu::forget_pack(event.player);
+        menu::offer_pack(host, event.player);
+    }
+
+    fn player_logged_out(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::PlayerLoggedOutEvent<'_>,
+    ) {
+        menu::forget_pack(event.player);
+    }
+
+    fn resource_pack_status_v2(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::ResourcePackStatusV2Event<'_>,
+    ) {
+        menu::pack_status(event.player, event.pack, event.status);
+    }
+
     fn server_tick(
         &self,
         host: &mut dyn mod_api::ServerHost,
@@ -219,7 +244,7 @@ impl Hooks for Mod {
                 else {
                     return mod_api::Flow::Cancel;
                 };
-                match menu::reload(config) {
+                match menu::reload(host, config) {
                     Ok(()) => "Essentials menu config applied".to_owned(),
                     Err(error) => format!("Essentials menu config rejected: {error}"),
                 }

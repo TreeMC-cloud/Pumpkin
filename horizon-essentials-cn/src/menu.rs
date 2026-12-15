@@ -1,4 +1,5 @@
 use mod_api::{Compound, PlayerRef, ServerHost, Tag, Text};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 const CLOCK_MARKER: &str = "horizon_essentials_menu_clock";
@@ -53,6 +54,7 @@ pub(crate) fn give_clock(host: &mut dyn ServerHost, player: PlayerRef) {
 
 const DEFAULT_CONFIG: &str = include_str!("../menu.conf");
 static CONFIG: Mutex<Option<MenuConfig>> = Mutex::new(None);
+static LOADED_PACKS: OnceLock<Mutex<HashMap<u128, u128>>> = OnceLock::new();
 const LINKS: &[(&str, &str)] = &[
     ("spawn", "/spawn"),
     ("homes", "/menu homes"),
@@ -65,12 +67,15 @@ struct MenuConfig {
     title: String,
     description: String,
     buttons: Vec<(String, &'static str)>,
+    pack: Option<mod_api::ResourcePackOffer>,
 }
 
 fn parse_config(input: &str) -> Result<MenuConfig, usize> {
     let mut title = None;
     let mut description = None;
     let mut buttons = Vec::new();
+    let mut pack_url = None;
+    let mut pack_sha1 = None;
     for (index, line) in input.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -79,6 +84,26 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
         let error = index + 1;
         let (key, value) = line.split_once('=').ok_or(error)?;
         let value = value.trim();
+        match key.trim() {
+            "pack_url"
+                if pack_url.is_none()
+                    && value.starts_with("https://")
+                    && value.len() <= 512
+                    && value.bytes().all(|c| c.is_ascii_graphic()) =>
+            {
+                pack_url = Some(value);
+                continue;
+            }
+            "pack_sha1"
+                if pack_sha1.is_none()
+                    && value.len() == 40
+                    && value.bytes().all(|c| c.is_ascii_hexdigit()) =>
+            {
+                pack_sha1 = Some(value);
+                continue;
+            }
+            _ => {}
+        }
         if value.is_empty() || value.chars().count() > 60 || value.chars().any(char::is_control) {
             return Err(error);
         }
@@ -97,14 +122,76 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
     if buttons.is_empty() {
         return Err(0);
     }
+    let pack = match (pack_url, pack_sha1) {
+        (Some(url), Some(sha1)) => {
+            let id = u128::from_str_radix(&sha1[..32], 16).map_err(|_| 0usize)?;
+            let mut pack = mod_api::ResourcePackOffer::new(id, url);
+            pack.sha1 = sha1.to_ascii_lowercase();
+            pack.prompt = Some(Text::literal("加载旅行者手册的菜单插图"));
+            Some(pack)
+        }
+        (None, None) => None,
+        _ => return Err(0),
+    };
     Ok(MenuConfig {
         title: title.ok_or(0usize)?,
         description: description.ok_or(0usize)?,
         buttons,
+        pack,
     })
 }
 
-pub(crate) fn reload(encoded: &str) -> Result<(), String> {
+fn loaded_packs() -> &'static Mutex<HashMap<u128, u128>> {
+    LOADED_PACKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn forget_pack(player: u128) {
+    loaded_packs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&player);
+}
+
+pub(crate) fn pack_status(player: u128, pack: u128, status: i32) {
+    let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+    if config
+        .as_ref()
+        .and_then(|config| config.pack.as_ref())
+        .map(|offer| offer.id)
+        != Some(pack)
+    {
+        return;
+    }
+    if status == 0 {
+        loaded_packs()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(player, pack);
+    } else if matches!(status, 1 | 2 | 5 | 6 | 7) {
+        let mut loaded = loaded_packs().lock().unwrap_or_else(|e| e.into_inner());
+        if loaded.get(&player) == Some(&pack) {
+            loaded.remove(&player);
+        }
+    }
+}
+
+pub(crate) fn offer_pack(host: &mut dyn ServerHost, uuid: u128) {
+    let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(pack) = config.as_ref().and_then(|config| config.pack.clone()) else {
+        return;
+    };
+    drop(config);
+    if let Some(player) = host
+        .players()
+        .server_players()
+        .into_iter()
+        .find(|player| player.uuid() == uuid)
+    {
+        let _ = player.push_resource_pack(host, pack);
+    }
+}
+
+pub(crate) fn reload(host: &mut dyn ServerHost, encoded: &str) -> Result<(), String> {
     if encoded.len() > 8192 || !encoded.is_ascii() || encoded.len() % 2 != 0 {
         return Err("Invalid menu configuration payload".into());
     }
@@ -116,12 +203,27 @@ pub(crate) fn reload(encoded: &str) -> Result<(), String> {
     let input = std::str::from_utf8(&bytes).map_err(|_| "Expected UTF-8")?;
     let next = parse_config(input).map_err(|line| {
         if line == 0 {
-            "Menu requires title, description and at least one button".to_owned()
+            "Menu requires title, description, at least one button, and both pack_url and pack_sha1 if using a resource pack".to_owned()
         } else {
             format!("Invalid menu configuration at line {line}")
         }
     })?;
-    *CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
+    let new_pack = next.pack.clone();
+    let previous = CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(next);
+    let old_pack = previous.and_then(|config| config.pack);
+    if old_pack != new_pack {
+        for player in host.players().server_players() {
+            if let Some(old) = &old_pack {
+                let _ = player.pop_resource_pack(host, Some(old.id));
+            }
+            if let Some(new) = &new_pack {
+                let _ = player.push_resource_pack(host, new.clone());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -327,7 +429,28 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             if admin {
                 actions.push(command("管理工具", "/menu admin"));
             }
-            form(&config.title, &config.description, &[], actions)
+            let art_ready = config.pack.as_ref().is_some_and(|pack| {
+                loaded_packs()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&player.uuid())
+                    == Some(&pack.id)
+            });
+            let mut dialog = form(&config.title, &config.description, &[], actions);
+            if art_ready {
+                let banner = Tag::compound([
+                    ("type", s("minecraft:plain_message")),
+                    ("width", Tag::Int(280)),
+                    (
+                        "contents",
+                        Tag::compound([("text", s("\u{e000}")), ("font", s("horizon_menu:art"))]),
+                    ),
+                ]);
+                let body_key = "body".into();
+                let description = dialog.remove(&body_key).expect("menu has body");
+                dialog.insert(body_key, Tag::List(vec![banner, description]));
+            }
+            dialog
         }
         "homes" => page(
             "我的家",
