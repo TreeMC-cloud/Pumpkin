@@ -7,6 +7,7 @@ mod chat_packets;
 mod chat_style;
 mod menu;
 mod nameplates;
+mod sidebar_profile;
 
 mod persistence;
 
@@ -22,6 +23,69 @@ fn state() -> &'static Mutex<PluginState> {
     STATE.get_or_init(|| Mutex::new(PluginState::default()))
 }
 
+struct PlayerDisplay {
+    name: String,
+    ping: String,
+    position: [String; 3],
+    online: String,
+    maximum: String,
+    balance: String,
+}
+
+impl PlayerDisplay {
+    fn capture(
+        host: &dyn mod_api::ServerHost,
+        player: mod_api::PlayerRef,
+        online_count: usize,
+        max_players: u32,
+    ) -> Self {
+        let name = player.name(host).unwrap_or_else(|| "玩家".to_string());
+        let ping = player.latency(host).unwrap_or(0).to_string();
+        let position = player
+            .entity()
+            .position(host)
+            .unwrap_or([0.0, 64.0, 0.0])
+            .map(|coordinate| format!("{coordinate:.1}"));
+        let balance = persistence::read(host, |data| data.balance(player.uuid()))
+            .map(|balance| balance.to_string())
+            .unwrap_or_else(|_| "—".to_owned());
+        Self {
+            name,
+            ping,
+            position,
+            online: online_count.to_string(),
+            maximum: max_players.to_string(),
+            balance,
+        }
+    }
+
+    fn legacy(&self, template: &str) -> String {
+        template
+            .replace("%player_name%", &self.name)
+            .replace("%player_ping%", &self.ping)
+            .replace("%player_x%", &self.position[0])
+            .replace("%player_y%", &self.position[1])
+            .replace("%player_z%", &self.position[2])
+            .replace("%server_online%", &self.online)
+            .replace("%server_max_players%", &self.maximum)
+            .replace("%eco_balance%", &self.balance)
+            .replace("%vault_balance%", &self.balance)
+    }
+
+    fn profile_values(&self) -> sidebar_profile::Values<'_> {
+        sidebar_profile::Values {
+            name: &self.name,
+            ping: &self.ping,
+            x: &self.position[0],
+            y: &self.position[1],
+            z: &self.position[2],
+            online: &self.online,
+            maximum: &self.maximum,
+            balance: &self.balance,
+        }
+    }
+}
+
 fn resolve_papi(
     template: &str,
     host: &dyn mod_api::ServerHost,
@@ -29,22 +93,7 @@ fn resolve_papi(
     online_count: usize,
     max_players: u32,
 ) -> String {
-    let name = player.name(host).unwrap_or_else(|| "玩家".to_string());
-    let ping = player.latency(host).unwrap_or(0);
-    let pos = player.entity().position(host).unwrap_or([0.0, 64.0, 0.0]);
-    let bal = persistence::read(host, |data| data.balance(player.uuid()))
-        .map(|balance| balance.to_string())
-        .unwrap_or_else(|_| "—".to_owned());
-    template
-        .replace("%player_name%", &name)
-        .replace("%player_ping%", &ping.to_string())
-        .replace("%player_x%", &format!("{:.1}", pos[0]))
-        .replace("%player_y%", &format!("{:.1}", pos[1]))
-        .replace("%player_z%", &format!("{:.1}", pos[2]))
-        .replace("%server_online%", &online_count.to_string())
-        .replace("%server_max_players%", &max_players.to_string())
-        .replace("%eco_balance%", &bal)
-        .replace("%vault_balance%", &bal)
+    PlayerDisplay::capture(host, player, online_count, max_players).legacy(template)
 }
 
 fn build_sidebar(
@@ -52,7 +101,31 @@ fn build_sidebar(
     player: mod_api::PlayerRef,
     online_count: usize,
     max_players: u32,
+    profile: Option<&sidebar_profile::Profile>,
 ) -> mod_api::Sidebar {
+    let display = PlayerDisplay::capture(host, player, online_count, max_players);
+    if let Some(profile) = profile {
+        let values = display.profile_values();
+        let mut title = mod_api::Text::literal(profile.title.render(&values));
+        title.style.color = Some("#EAC478".to_owned());
+        title.style.bold = Some(true);
+        let rows = profile
+            .rows
+            .iter()
+            .map(|row| {
+                let mut left = mod_api::Text::literal(row.left.render(&values));
+                left.style.color = Some("#E2E8EF".to_owned());
+                let right = row.right.as_ref().map(|template| {
+                    let mut value = mod_api::Text::literal(template.render(&values));
+                    value.style.color = Some("#9CDCC4".to_owned());
+                    value
+                });
+                mod_api::SidebarLine::new(left, right)
+            })
+            .collect();
+        return mod_api::Sidebar::new(title, rows);
+    }
+
     let title = mod_api::Text::literal("§6§lHorizon 中文服");
     let templates = [
         "§7玩家: §f%player_name%",
@@ -64,10 +137,7 @@ fn build_sidebar(
     ];
     let lines = templates
         .into_iter()
-        .map(|left| {
-            let rendered = resolve_papi(left, host, player, online_count, max_players);
-            mod_api::SidebarLine::new(mod_api::Text::literal(&rendered), None)
-        })
+        .map(|left| mod_api::SidebarLine::new(mod_api::Text::literal(display.legacy(left)), None))
         .collect();
     mod_api::Sidebar::new(title, lines)
 }
@@ -237,12 +307,19 @@ impl Hooks for Mod {
         let online_count = online.len();
         let max_players = host.server_max_players().unwrap_or(20);
         nameplates::refresh(host, &online);
+        let sidebar_profile = menu::sidebar_profile();
         for player in online {
             let hidden =
                 persistence::read(host, |data| data.sidebar_hidden.contains(&player.uuid()))
                     .unwrap_or(false);
             if !hidden {
-                let sb = build_sidebar(host, player, online_count, max_players);
+                let sb = build_sidebar(
+                    host,
+                    player,
+                    online_count,
+                    max_players,
+                    sidebar_profile.as_deref(),
+                );
                 let _ = player.set_sidebar(host, Some(sb));
             }
         }

@@ -1,7 +1,8 @@
 use crate::chat_style::{self, Edit};
+use crate::sidebar_profile::{Builder as SidebarProfileBuilder, Profile as SidebarProfile};
 use mod_api::{Compound, PlayerRef, ServerHost, Tag, Text};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const CLOCK_MARKER: &str = "horizon_essentials_menu_clock";
 static CLOCK_ITEM: OnceLock<mod_api::ItemKey> = OnceLock::new();
@@ -69,6 +70,7 @@ struct MenuConfig {
     description: String,
     buttons: Vec<(String, &'static str)>,
     pack: Option<mod_api::ResourcePackOffer>,
+    sidebar_profile: Option<Arc<SidebarProfile>>,
 }
 
 fn parse_config(input: &str) -> Result<MenuConfig, usize> {
@@ -77,6 +79,7 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
     let mut buttons = Vec::new();
     let mut pack_url = None;
     let mut pack_sha1 = None;
+    let mut sidebar = SidebarProfileBuilder::default();
     for (index, line) in input.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -84,8 +87,12 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
         }
         let error = index + 1;
         let (key, value) = line.split_once('=').ok_or(error)?;
+        let key = key.trim();
         let value = value.trim();
-        match key.trim() {
+        if sidebar.setting(key, value).map_err(|_| error)? {
+            continue;
+        }
+        match key {
             "pack_url"
                 if pack_url.is_none()
                     && value.starts_with("https://")
@@ -108,7 +115,7 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
         if value.is_empty() || value.chars().count() > 60 || value.chars().any(char::is_control) {
             return Err(error);
         }
-        match key.trim() {
+        match key {
             "title" if title.is_none() => title = Some(value.to_owned()),
             "description" if description.is_none() => description = Some(value.to_owned()),
             key => {
@@ -141,7 +148,61 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
         description: description.ok_or(0usize)?,
         buttons,
         pack,
+        sidebar_profile: sidebar.finish().map_err(|_| 0usize)?.map(Arc::new),
     })
+}
+
+pub(crate) fn sidebar_profile() -> Option<Arc<SidebarProfile>> {
+    CONFIG
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+        .and_then(|menu| menu.sidebar_profile.clone())
+}
+
+#[cfg(test)]
+mod sidebar_menu_config_tests {
+    use super::{DEFAULT_CONFIG, parse_config};
+
+    #[test]
+    fn shipped_menu_keeps_the_original_sidebar_mode() {
+        let old = parse_config(DEFAULT_CONFIG).ok().expect("shipped menu");
+        assert!(old.sidebar_profile.is_none());
+    }
+
+    #[test]
+    fn opt_in_profile_preserves_existing_menu_and_pack() {
+        let existing = format!(
+            "{DEFAULT_CONFIG}\npack_url=https://example.invalid/panel-v10.zip\n\
+             pack_sha1=5bb29d9a149fa1c592ee0a2c5126b227f5385935\n"
+        );
+        let before = parse_config(&existing).ok().unwrap();
+        let opted_in = format!(
+            "{existing}sidebar_custom=true\nsidebar_title=生存\n\
+             sidebar_line=在线 | %server_online%/%server_max_players%\n"
+        );
+        let after = parse_config(&opted_in).ok().unwrap();
+        assert_eq!(after.title, before.title);
+        assert_eq!(after.description, before.description);
+        assert_eq!(after.buttons, before.buttons);
+        assert!(after.pack == before.pack);
+        assert_eq!(after.sidebar_profile.as_ref().unwrap().rows.len(), 1);
+    }
+
+    #[test]
+    fn invalid_new_values_report_the_rejected_line() {
+        let after = format!(
+            "{DEFAULT_CONFIG}\nsidebar_custom=true\nsidebar_title=生存\n\
+             sidebar_line=在线 | %other_server_online%\n"
+        );
+        match parse_config(&after) {
+            Ok(_) => panic!("unknown placeholders must not affect the active configuration"),
+            Err(line) => assert_eq!(
+                after.lines().nth(line - 1),
+                Some("sidebar_line=在线 | %other_server_online%")
+            ),
+        }
+    }
 }
 
 static PACKS_READY: Mutex<Option<HashMap<u128, u128>>> = Mutex::new(None);
@@ -230,7 +291,7 @@ pub(crate) fn reload(host: &mut dyn ServerHost, encoded: &str) -> Result<(), Str
     let input = std::str::from_utf8(&bytes).map_err(|_| "Expected UTF-8")?;
     let next = parse_config(input).map_err(|line| {
         if line == 0 {
-            "Menu requires title, description, at least one button, and both pack_url and pack_sha1 if using a resource pack".to_owned()
+            "Menu requires title, description, at least one button, and both pack_url and pack_sha1 if using a resource pack; an enabled custom sidebar also needs sidebar_title and at least one sidebar_line".to_owned()
         } else {
             format!("Invalid menu configuration at line {line}")
         }
