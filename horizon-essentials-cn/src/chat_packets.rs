@@ -13,7 +13,7 @@ pub(crate) fn watch(host: &mut dyn ServerHost) {
 }
 
 // The 26.3 PlayerChat body puts the bound sender component after the signed
-// message and filter mask. Preserve the signed bytes and replace only the chat decoration.
+// message and filter mask. Preserve the signed bytes and replace only that component.
 fn sender_component(body: &[u8]) -> Option<(u128, usize, usize, Tag)> {
     fn take<'a>(data: &mut &'a [u8], length: usize) -> Option<&'a [u8]> {
         let (head, tail) = data.split_at_checked(length)?;
@@ -64,13 +64,12 @@ fn sender_component(body: &[u8]) -> Option<(u128, usize, usize, Tag)> {
         }
         _ => return None,
     }
-    let start = body.len() - tail.len();
-    if varint(&mut tail)? != 1 {
-        return None; // Only the vanilla minecraft:chat type, registry ID 0.
+    if varint(&mut tail)? == 0 {
+        return None; // Inline custom chat type; leave its layout intact.
     }
-    let name_start = body.len() - tail.len();
+    let start = body.len() - tail.len();
     let (name, size) = Tag::from_network_bytes(tail, Some(NETWORK_NBT_QUOTA)).ok()?;
-    Some((sender, start, name_start + size, name))
+    Some((sender, start, start + size, name))
 }
 
 fn colored(label: String, color: &str) -> Text {
@@ -147,15 +146,5 @@ pub(crate) fn decorate(event: &mut ServerPacketEvent<'_>) {
     let Ok(bytes) = tag.to_network_bytes() else {
         return;
     };
-    // The built-in narration format displays both arguments without angle brackets.
-    let chat = b"chat.type.text.narrate";
-    let narration = b"chat.type.text.narrate";
-    let mut bound = vec![0];
-    for key in [chat.as_slice(), narration.as_slice()] {
-        bound.push(key.len() as u8);
-        bound.extend_from_slice(key);
-        bound.extend_from_slice(&[2, 0, 2, 10, 0]); // sender, content, empty NBT style
-    }
-    bound.extend(bytes);
-    event.body.splice(start..end, bound);
+    event.body.splice(start..end, bytes);
 }
