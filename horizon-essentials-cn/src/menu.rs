@@ -72,6 +72,7 @@ struct MenuConfig {
     buttons: Vec<(String, &'static str)>,
     pack: Option<mod_api::ResourcePackOffer>,
     sidebar_profile: Option<Arc<SidebarProfile>>,
+    starter_guide: bool,
 }
 
 fn parse_config(input: &str) -> Result<MenuConfig, usize> {
@@ -81,6 +82,7 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
     let mut pack_url = None;
     let mut pack_sha1 = None;
     let mut sidebar = SidebarProfileBuilder::default();
+    let mut starter_guide = None;
     for (index, line) in input.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -94,6 +96,14 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
             continue;
         }
         match key {
+            "starter_guide" if starter_guide.is_none() => {
+                starter_guide = Some(match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(error),
+                });
+                continue;
+            }
             "pack_url"
                 if pack_url.is_none()
                     && value.starts_with("https://")
@@ -150,7 +160,16 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
         buttons,
         pack,
         sidebar_profile: sidebar.finish().map_err(|_| 0usize)?.map(Arc::new),
+        starter_guide: starter_guide.unwrap_or(false),
     })
+}
+
+fn starter_guide_enabled() -> bool {
+    CONFIG
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+        .is_some_and(|menu| menu.starter_guide)
 }
 
 pub(crate) fn sidebar_profile() -> Option<Arc<SidebarProfile>> {
@@ -1218,6 +1237,41 @@ fn style_palette(name: &str) -> Page {
     )
 }
 
+fn information_page(guide: bool) -> Page {
+    let mut info = page(
+        "服务器与设置",
+        "查看服务器信息，或调整个人显示。",
+        vec![
+            command("服务器与在线信息", "/serverinfo"),
+            command("查看当前延迟", "/ping"),
+            command("开启或关闭侧栏", "/sb"),
+            command("中文指令帮助", "/help_cn"),
+            command(
+                "预览个人变量",
+                "/papi %player_name% | %eco_balance% | %player_ping%ms",
+            ),
+        ],
+    );
+    if guide {
+        // Append after the existing return button; none of the original slots move.
+        info.buttons
+            .push(Some(Button::new("新手两步", "/menu guide", Icon::Action)));
+    }
+    info
+}
+
+fn starter_guide_page() -> Page {
+    form(
+        "新手两步",
+        "先选目的地。找到安全落脚点后，再把它保存为家。",
+        vec![
+            Button::new("1. 选择目的地", "/menu teleport", Icon::Travel),
+            Button::new("2. 打开我的家", "/menu homes", Icon::Home),
+            command("返回服务器与设置", "/menu info"),
+        ],
+    )
+}
+
 pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
     let admin = player
         .permission_level(host)
@@ -1286,20 +1340,8 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             submit("确认转账", "/pay <玩家> <金额>"),
             "/menu economy",
         ),
-        "info" => page(
-            "服务器与设置",
-            "查看服务器信息，或调整个人显示。",
-            vec![
-                command("服务器与在线信息", "/serverinfo"),
-                command("查看当前延迟", "/ping"),
-                command("开启或关闭侧栏", "/sb"),
-                command("中文指令帮助", "/help_cn"),
-                command(
-                    "预览个人变量",
-                    "/papi %player_name% | %eco_balance% | %player_ping%ms",
-                ),
-            ],
-        ),
+        "info" => information_page(starter_guide_enabled()),
+        "guide" if starter_guide_enabled() => starter_guide_page(),
         key if admin && enabled_badge_preview(key).is_some() => {
             let _ = chat_style::ensure_loaded(host);
             match enabled_badge_preview(key) {
@@ -1510,5 +1552,61 @@ mod pack_selector_tests {
         assert!(pack_offer_changed(Some(&old), None));
         assert!(pack_offer_changed(Some(&old), Some(&offer(2, 'b'))));
         assert!(pack_offer_changed(Some(&old), Some(&offer(1, 'b'))));
+    }
+}
+
+#[cfg(test)]
+mod starter_guide_tests {
+    use super::{Action, DEFAULT_CONFIG, Page, information_page, parse_config, starter_guide_page};
+
+    fn actions(page: Page) -> Vec<(String, String)> {
+        page.buttons
+            .into_iter()
+            .map(|button| {
+                let button = button.expect("guide pages should have configured slots");
+                let Action::Run(line) = button.action else {
+                    panic!("guide buttons should only follow real local public routes");
+                };
+                (button.label, line)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn guide_is_off_unless_configured() {
+        assert!(!parse_config(DEFAULT_CONFIG).unwrap().starter_guide);
+        let disabled = format!("{DEFAULT_CONFIG}\nstarter_guide=false\n");
+        assert!(!parse_config(&disabled).unwrap().starter_guide);
+        let enabled = format!("{DEFAULT_CONFIG}\nstarter_guide=true\n");
+        assert!(parse_config(&enabled).unwrap().starter_guide);
+    }
+
+    #[test]
+    fn invalid_and_duplicate_guide_settings_are_rejected() {
+        for setting in [
+            "starter_guide=maybe",
+            "starter_guide=true\nstarter_guide=false",
+        ] {
+            let input = format!("{DEFAULT_CONFIG}\n{setting}\n");
+            assert_eq!(parse_config(&input).err(), Some(input.lines().count()));
+        }
+    }
+
+    #[test]
+    fn guide_does_not_reorder_the_settings_or_remove_return() {
+        let before = actions(information_page(false));
+        let after = actions(information_page(true));
+        assert_eq!(&after[..before.len()], &before);
+        assert_eq!(before.last().unwrap().1, "/menu");
+        assert_eq!(after.last().unwrap().1, "/menu guide");
+    }
+
+    #[test]
+    fn two_steps_do_not_teleport_or_save_a_home_themselves() {
+        let routes = actions(starter_guide_page())
+            .into_iter()
+            .map(|(_, route)| route)
+            .collect::<Vec<_>>();
+        assert_eq!(routes, ["/menu teleport", "/menu homes", "/menu info"]);
     }
 }
