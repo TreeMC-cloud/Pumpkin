@@ -1,23 +1,16 @@
 use mod_api::Hooks;
-use std::collections::{HashMap, HashSet};
+use persistence::SavedPos;
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 mod chat_style;
 mod menu;
 
-#[derive(Clone, Debug)]
-pub struct SavedPos {
-    pub dimension: String,
-    pub pos: [f64; 3],
-}
+mod persistence;
 
 #[derive(Default)]
 struct PluginState {
-    homes: HashMap<u128, HashMap<String, SavedPos>>,
     tpa_requests: HashMap<u128, u128>,
-    spawn: Option<SavedPos>,
-    balances: HashMap<u128, i64>,
-    sidebar_hidden: HashSet<u128>,
     tick_counter: u64,
 }
 
@@ -25,10 +18,6 @@ static STATE: OnceLock<Mutex<PluginState>> = OnceLock::new();
 
 fn state() -> &'static Mutex<PluginState> {
     STATE.get_or_init(|| Mutex::new(PluginState::default()))
-}
-
-fn get_balance(s: &mut PluginState, uuid: u128) -> i64 {
-    *s.balances.entry(uuid).or_insert(100)
 }
 
 fn resolve_papi(
@@ -41,10 +30,9 @@ fn resolve_papi(
     let name = player.name(host).unwrap_or_else(|| "玩家".to_string());
     let ping = player.latency(host).unwrap_or(0);
     let pos = player.entity().position(host).unwrap_or([0.0, 64.0, 0.0]);
-    let bal = {
-        let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-        get_balance(&mut s, player.uuid())
-    };
+    let bal = persistence::read(host, |data| data.balance(player.uuid()))
+        .map(|balance| balance.to_string())
+        .unwrap_or_else(|_| "—".to_owned());
     template
         .replace("%player_name%", &name)
         .replace("%player_ping%", &ping.to_string())
@@ -53,8 +41,8 @@ fn resolve_papi(
         .replace("%player_z%", &format!("{:.1}", pos[2]))
         .replace("%server_online%", &online_count.to_string())
         .replace("%server_max_players%", &max_players.to_string())
-        .replace("%eco_balance%", &bal.to_string())
-        .replace("%vault_balance%", &bal.to_string())
+        .replace("%eco_balance%", &bal)
+        .replace("%vault_balance%", &bal)
 }
 
 fn build_sidebar(
@@ -167,6 +155,7 @@ impl Hooks for Mod {
         event: &mut mod_api::PlayerLoggedInEvent<'_>,
     ) {
         let _ = chat_style::ensure_loaded(host);
+        let _ = persistence::read(host, |_| ());
         menu::offer_pack(host, event.player);
     }
 
@@ -232,10 +221,9 @@ impl Hooks for Mod {
         let online_count = online.len();
         let max_players = host.server_max_players().unwrap_or(20);
         for player in online {
-            let hidden = {
-                let s = state().lock().unwrap_or_else(|e| e.into_inner());
-                s.sidebar_hidden.contains(&player.uuid())
-            };
+            let hidden =
+                persistence::read(host, |data| data.sidebar_hidden.contains(&player.uuid()))
+                    .unwrap_or(false);
             if !hidden {
                 let sb = build_sidebar(host, player, online_count, max_players);
                 let _ = player.set_sidebar(host, Some(sb));
@@ -468,16 +456,22 @@ fn run_player_command<'a>(
                 reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
                 return mod_api::Flow::Cancel;
             };
-            if let Some(pos) = p.entity().position(host) {
-                let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-                s.spawn = Some(SavedPos {
-                    dimension: dim_str.to_string(),
-                    pos,
-                });
-                format!(
-                    "§a[主城] 已将主城出生点设为 ({:.1}, {:.1}, {:.1})。",
-                    pos[0], pos[1], pos[2]
-                )
+            if let Some(pos) = p
+                .entity()
+                .position(host)
+                .filter(|pos| pos.iter().all(|v| v.is_finite()))
+            {
+                persistence::change(host, |data| {
+                    data.spawn = Some(SavedPos {
+                        dimension: dim_str.to_owned(),
+                        pos,
+                    });
+                    Ok(format!(
+                        "§a[主城] 已将主城出生点设为 ({:.1}, {:.1}, {:.1})。",
+                        pos[0], pos[1], pos[2]
+                    ))
+                })
+                .unwrap_or_else(|error| error)
             } else {
                 "§c[错误] 无法获取当前坐标。".to_string()
             }
@@ -487,12 +481,15 @@ fn run_player_command<'a>(
                 reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
                 return mod_api::Flow::Cancel;
             };
-            let target = {
-                let s = state().lock().unwrap_or_else(|e| e.into_inner());
-                s.spawn.clone().unwrap_or(SavedPos {
-                    dimension: "minecraft:overworld".to_string(),
+            let target = match persistence::read(host, |data| data.spawn.clone()) {
+                Ok(target) => target.unwrap_or(SavedPos {
+                    dimension: "minecraft:overworld".to_owned(),
                     pos: [0.5, 64.0, 0.5],
-                })
+                }),
+                Err(error) => {
+                    reply_to(host, sender_player, &error);
+                    return mod_api::Flow::Cancel;
+                }
             };
             if p.entity()
                 .teleport_to_level(host, &target.dimension, target.pos, None)
@@ -514,19 +511,25 @@ fn run_player_command<'a>(
                 Some(mod_api::CommandArgumentValue::String(v)) => v.clone(),
                 _ => "default".to_string(),
             };
-            if let Some(pos) = p.entity().position(host) {
-                let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-                s.homes.entry(p.uuid()).or_default().insert(
-                    name.clone(),
-                    SavedPos {
-                        dimension: dim_str.to_string(),
-                        pos,
-                    },
-                );
-                format!(
-                    "§a[家] 已设置家 '{}' ({:.1}, {:.1}, {:.1})。",
-                    name, pos[0], pos[1], pos[2]
-                )
+            if let Some(pos) = p
+                .entity()
+                .position(host)
+                .filter(|pos| pos.iter().all(|v| v.is_finite()))
+            {
+                persistence::change(host, |data| {
+                    data.homes.entry(p.uuid()).or_default().insert(
+                        name.clone(),
+                        SavedPos {
+                            dimension: dim_str.to_owned(),
+                            pos,
+                        },
+                    );
+                    Ok(format!(
+                        "§a[家] 已设置家 '{}' ({:.1}, {:.1}, {:.1})。",
+                        name, pos[0], pos[1], pos[2]
+                    ))
+                })
+                .unwrap_or_else(|error| error)
             } else {
                 "§c[错误] 无法获取当前坐标。".to_string()
             }
@@ -540,9 +543,17 @@ fn run_player_command<'a>(
                 Some(mod_api::CommandArgumentValue::String(v)) => v.clone(),
                 _ => "default".to_string(),
             };
-            let saved = {
-                let s = state().lock().unwrap_or_else(|e| e.into_inner());
-                s.homes.get(&p.uuid()).and_then(|m| m.get(&name)).cloned()
+            let saved = match persistence::read(host, |data| {
+                data.homes
+                    .get(&p.uuid())
+                    .and_then(|homes| homes.get(&name))
+                    .cloned()
+            }) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    reply_to(host, sender_player, &error);
+                    return mod_api::Flow::Cancel;
+                }
             };
             match saved {
                 Some(home) => {
@@ -569,16 +580,18 @@ fn run_player_command<'a>(
                 Some(mod_api::CommandArgumentValue::String(v)) => v.clone(),
                 _ => "default".to_string(),
             };
-            let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-            if s.homes
-                .get_mut(&p.uuid())
-                .and_then(|m| m.remove(&name))
-                .is_some()
-            {
-                format!("§a[家] 已删除家坐标 '{}'。", name)
-            } else {
-                format!("§c[家] 未找到名为 '{}' 的家坐标。", name)
-            }
+            persistence::change(host, |data| {
+                if data
+                    .homes
+                    .get_mut(&p.uuid())
+                    .and_then(|homes| homes.remove(&name))
+                    .is_none()
+                {
+                    return Err(format!("§c[家] 未找到名为 '{}' 的家坐标。", name));
+                }
+                Ok(format!("§a[家] 已删除家坐标 '{}'。", name))
+            })
+            .unwrap_or_else(|error| error)
         }
         "tpa" => {
             let Some(p) = sender_player else {
@@ -662,9 +675,10 @@ fn run_player_command<'a>(
                 );
                 return mod_api::Flow::Cancel;
             };
-            let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-            let bal = get_balance(&mut s, p.uuid());
-            format!("§e[经济] 当前余额: §6{} 金币", bal)
+            persistence::read(host, |data| {
+                format!("§e[经济] 当前余额: §6{} 金币", data.balance(p.uuid()))
+            })
+            .unwrap_or_else(|error| error)
         }
         "pay" => {
             let Some(p) = sender_player else {
@@ -684,31 +698,36 @@ fn run_player_command<'a>(
             if amount <= 0 || target.uuid() == p.uuid() {
                 "§c[经济] 转账金额必须大于 0 且不能转给自己。".to_string()
             } else {
-                let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-                let cur = get_balance(&mut s, p.uuid());
                 let amt = i64::from(amount);
-                if cur < amt {
-                    format!("§c[经济] 余额不足（当前 {} 金币）。", cur)
-                } else {
-                    s.balances.insert(p.uuid(), cur - amt);
-                    let t_cur = get_balance(&mut s, target.uuid());
-                    s.balances.insert(target.uuid(), t_cur + amt);
-                    drop(s);
-                    let t_name = target.name(host).unwrap_or_else(|| "玩家".to_string());
-                    let p_name = p.name(host).unwrap_or_else(|| "玩家".to_string());
-                    let _ = target.tell(
-                        host,
-                        mod_api::Text::literal(&format!(
-                            "§a[经济] 收到 {} 转账 {} 金币。",
-                            p_name, amt
-                        )),
-                    );
-                    format!(
-                        "§a[经济] 已向 {} 转账 {} 金币，剩余 {} 金币。",
-                        t_name,
-                        amt,
-                        cur - amt
-                    )
+                match persistence::change(host, |data| {
+                    let cur = data.balance(p.uuid());
+                    if cur < amt {
+                        return Err(format!("§c[经济] 余额不足（当前 {} 金币）。", cur));
+                    }
+                    let new_target = data
+                        .balance(target.uuid())
+                        .checked_add(amt)
+                        .ok_or_else(|| "§c[经济] 对方的余额将超过上限。".to_owned())?;
+                    data.balances.insert(p.uuid(), cur - amt);
+                    data.balances.insert(target.uuid(), new_target);
+                    Ok(cur - amt)
+                }) {
+                    Ok(remaining) => {
+                        let t_name = target.name(host).unwrap_or_else(|| "玩家".to_string());
+                        let p_name = p.name(host).unwrap_or_else(|| "玩家".to_string());
+                        let _ = target.tell(
+                            host,
+                            mod_api::Text::literal(format!(
+                                "§a[经济] 收到 {} 转账 {} 金币。",
+                                p_name, amt
+                            )),
+                        );
+                        format!(
+                            "§a[经济] 已向 {} 转账 {} 金币，剩余 {} 金币。",
+                            t_name, amt, remaining
+                        )
+                    }
+                    Err(error) => error,
                 }
             }
         }
@@ -724,38 +743,45 @@ fn run_player_command<'a>(
                 return mod_api::Flow::Cancel;
             };
             let amt = i64::from(amount);
-            let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-            let cur = get_balance(&mut s, target.uuid());
-            let next = match sub {
-                "give" => (cur + amt).max(0),
-                "take" => (cur - amt).max(0),
-                "set" => amt.max(0),
+            let update: fn(i64, i64) -> Option<i64> = match sub {
+                "give" => i64::checked_add,
+                "take" => i64::checked_sub,
+                "set" => |_: i64, value: i64| Some(value),
                 _ => return mod_api::Flow::Continue,
             };
-            s.balances.insert(target.uuid(), next);
-            drop(s);
-            let t_name = target.name(host).unwrap_or_else(|| "玩家".to_string());
-            format!("§a[经济] 已将 {} 的余额调整为 {} 金币。", t_name, next)
+            match persistence::change(host, |data| {
+                let next = update(data.balance(target.uuid()), amt)
+                    .ok_or_else(|| "§c[经济] 余额将超过上限。".to_owned())?
+                    .max(0);
+                data.balances.insert(target.uuid(), next);
+                Ok(next)
+            }) {
+                Ok(next) => {
+                    let t_name = target.name(host).unwrap_or_else(|| "玩家".to_string());
+                    format!("§a[经济] 已将 {} 的余额调整为 {} 金币。", t_name, next)
+                }
+                Err(error) => error,
+            }
         }
         "sb" => {
             let Some(p) = sender_player else {
                 reply_to(host, None, "§c[记分板] 仅玩家可切换侧边栏。");
                 return mod_api::Flow::Cancel;
             };
-            let hidden = {
-                let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-                if s.sidebar_hidden.remove(&p.uuid()) {
-                    false
+            match persistence::change(host, |data| {
+                if data.sidebar_hidden.remove(&p.uuid()) {
+                    Ok(false)
                 } else {
-                    s.sidebar_hidden.insert(p.uuid());
-                    true
+                    data.sidebar_hidden.insert(p.uuid());
+                    Ok(true)
                 }
-            };
-            if hidden {
-                let _ = p.set_sidebar(host, None);
-                "§e[记分板] 已隐藏侧边栏。".to_string()
-            } else {
-                "§a[记分板] 已开启侧边栏（支持 PAPI 变量实时刷新）。".to_string()
+            }) {
+                Ok(true) => {
+                    let _ = p.set_sidebar(host, None);
+                    "§e[记分板] 已隐藏侧边栏。".to_string()
+                }
+                Ok(false) => "§a[记分板] 已开启侧边栏（支持 PAPI 变量实时刷新）。".to_string(),
+                Err(error) => error,
             }
         }
         "papi" => {
