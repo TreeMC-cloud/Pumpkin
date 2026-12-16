@@ -1,0 +1,115 @@
+use mod_api::{NETWORK_NBT_QUOTA, ServerHost, ServerPacketEvent, Tag, Text};
+
+const PLAYER_CHAT: i32 = 66;
+
+pub(crate) fn watch(host: &mut dyn ServerHost) {
+    if host.game_protocol_version() == 777 {
+        host.watch_outgoing_packets(&[PLAYER_CHAT], true);
+    }
+}
+
+// The 26.3 PlayerChat body puts the bound sender component after the signed
+// message and filter mask. Preserve the signed bytes and replace only that component.
+fn sender_component(body: &[u8]) -> Option<(u128, usize, usize, Tag)> {
+    fn take<'a>(data: &mut &'a [u8], length: usize) -> Option<&'a [u8]> {
+        let (head, tail) = data.split_at_checked(length)?;
+        *data = tail;
+        Some(head)
+    }
+
+    fn varint(data: &mut &[u8]) -> Option<usize> {
+        let mut value = 0;
+        for shift in (0..35).step_by(7) {
+            let byte = take(data, 1)?[0];
+            value |= usize::from(byte & 127) << shift;
+            if byte & 128 == 0 {
+                return (value <= i32::MAX as usize).then_some(value);
+            }
+        }
+        None
+    }
+
+    let mut tail = body;
+    varint(&mut tail)?; // global index
+    let sender = u128::from_be_bytes(take(&mut tail, 16)?.try_into().ok()?);
+    varint(&mut tail)?; // sender's index
+    if take(&mut tail, 1)?[0] != 0 {
+        take(&mut tail, 256)?;
+    }
+    let message_len = varint(&mut tail)?;
+    take(&mut tail, message_len)?;
+    take(&mut tail, 16)?; // timestamp and salt
+    let last_seen = varint(&mut tail)?;
+    if last_seen > 20 {
+        return None;
+    }
+    for _ in 0..last_seen {
+        if varint(&mut tail)? == 0 {
+            take(&mut tail, 256)?;
+        }
+    }
+    if take(&mut tail, 1)?[0] != 0 {
+        let (_, size) = Tag::from_network_bytes(tail, Some(NETWORK_NBT_QUOTA)).ok()?;
+        take(&mut tail, size)?;
+    }
+    match varint(&mut tail)? {
+        0 | 1 => {}
+        2 => {
+            let longs = varint(&mut tail)?;
+            take(&mut tail, longs.checked_mul(8)?)?;
+        }
+        _ => return None,
+    }
+    if varint(&mut tail)? == 0 {
+        return None; // Inline custom chat type; leave its layout intact.
+    }
+    let start = body.len() - tail.len();
+    let (name, size) = Tag::from_network_bytes(tail, Some(NETWORK_NBT_QUOTA)).ok()?;
+    Some((sender, start, start + size, name))
+}
+
+fn colored(label: String, color: &str) -> Text {
+    let mut text = Text::literal(label);
+    text.style.color = Some(color.to_owned());
+    text
+}
+
+pub(crate) fn decorate(host: &dyn ServerHost, event: &mut ServerPacketEvent<'_>) {
+    if event.packet_id != PLAYER_CHAT || host.game_protocol_version() != 777 {
+        return;
+    }
+    let Some((sender, start, end, original_name)) = sender_component(event.body) else {
+        return;
+    };
+    let Some(player) = host.player(sender) else {
+        return;
+    };
+    let Some(username) = player.name(host) else {
+        return;
+    };
+    let Ok(Some(mut name)) = host.text_from_nbt(&original_name) else {
+        return;
+    };
+    let style = crate::chat_style::get(&username);
+    crate::chat_style::apply_name(&style, &mut name);
+
+    let (symbol, world, color) = match crate::player_dimension(host, player) {
+        mod_api::DimensionKey::OVERWORLD => ("⛰", "主世界", "#79C88A"),
+        mod_api::DimensionKey::NETHER => ("♨", "下界", "#EB876F"),
+        mod_api::DimensionKey::END => ("☄", "末地", "#BEA3EC"),
+        _ => ("◇", "其他世界", "gray"),
+    };
+    let mut prefix = Text::literal("")
+        .append(colored(format!("{symbol} "), "white"))
+        .append(colored(format!("[{world}] "), color));
+    if !style.title.is_empty() {
+        prefix = prefix.append(colored(format!("[{}] ", style.title), "gold"));
+    }
+    let Ok(tag) = host.text_to_nbt(&prefix.append(name)) else {
+        return;
+    };
+    let Ok(bytes) = tag.to_network_bytes() else {
+        return;
+    };
+    event.body.splice(start..end, bytes);
+}

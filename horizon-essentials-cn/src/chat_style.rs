@@ -1,4 +1,4 @@
-use mod_api::{ConfigFileError, ConfigPath, PlayerNameFormatEvent, ServerHost, Text};
+use mod_api::{ConfigFileError, ConfigPath, ServerHost, Text};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -190,9 +190,7 @@ pub(crate) fn update(host: &dyn ServerHost, name: &str, edit: Edit) -> Result<()
     Ok(())
 }
 
-pub(crate) fn format_name(event: &mut PlayerNameFormatEvent<'_>) {
-    let style = get(&event.username.plain());
-    let name = &mut *event.displayname;
+pub(crate) fn apply_name(style: &Style, name: &mut Text) {
     if style.bold {
         name.style.bold = Some(true);
     }

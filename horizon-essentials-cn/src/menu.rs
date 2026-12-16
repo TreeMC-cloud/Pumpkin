@@ -144,6 +144,44 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
     })
 }
 
+static PACKS_READY: Mutex<Option<HashMap<u128, u128>>> = Mutex::new(None);
+
+pub(crate) fn pack_status(uuid: u128, pack: u128, status: i32) {
+    let mut ready = PACKS_READY
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let ready = ready.get_or_insert_with(HashMap::new);
+    if status == 0 {
+        ready.insert(uuid, pack);
+    } else if ready.get(&uuid) == Some(&pack) {
+        ready.remove(&uuid);
+    }
+}
+
+pub(crate) fn forget_pack(uuid: u128) {
+    if let Some(ready) = PACKS_READY
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_mut()
+    {
+        ready.remove(&uuid);
+    }
+}
+
+fn tiles_ready(uuid: u128) -> bool {
+    let config = CONFIG.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(pack) = config.as_ref().and_then(|config| config.pack.as_ref()) else {
+        return false;
+    };
+    pack.url.ends_with("/horizon-traveller-grid-v2.zip")
+        && PACKS_READY
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .and_then(|ready| ready.get(&uuid))
+            == Some(&pack.id)
+}
+
 pub(crate) fn offer_pack(host: &mut dyn ServerHost, uuid: u128) {
     let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(pack) = config.as_ref().and_then(|config| config.pack.clone()) else {
@@ -194,32 +232,6 @@ pub(crate) fn reload(host: &mut dyn ServerHost, encoded: &str) -> Result<(), Str
         }
     }
     Ok(())
-}
-
-pub(crate) fn prefix_chat(host: &dyn ServerHost, event: &mut mod_api::ServerChatEvent<'_>) {
-    let Some(player) = host.player(event.player) else {
-        return;
-    };
-    let (symbol, world, color) = match crate::player_dimension(host, player) {
-        mod_api::DimensionKey::OVERWORLD => ("⛰", "主世界", "#79C88A"),
-        mod_api::DimensionKey::NETHER => ("♨", "下界", "#EB876F"),
-        mod_api::DimensionKey::END => ("☄", "末地", "#BEA3EC"),
-        _ => ("◇", "其他世界", "gray"),
-    };
-    let title = chat_style::get(event.username).title;
-
-    let styled = |label, color: &str| {
-        let mut text = Text::literal(label);
-        text.style.color = Some(color.to_owned());
-        text
-    };
-    // Use standard glyphs so clients that skip the optional pack still get readable chat.
-    let mut prefix =
-        styled(format!("{symbol} "), "white").append(styled(format!("[{world}] "), color));
-    if !title.is_empty() {
-        prefix = prefix.append(styled(format!("[{title}] "), "gold"));
-    }
-    *event.message = prefix.append(std::mem::take(event.message));
 }
 
 fn player_list(host: &dyn ServerHost, viewer: PlayerRef, requested: usize) -> Page {
@@ -448,9 +460,44 @@ fn main_page(admin: bool) -> Page {
     }
 }
 
+// After a 9-slot banner: three 3×2 cards, three 3×1 cards and two smaller cards.
+const CARD_TILES: [(&str, usize, usize, usize); 8] = [
+    ("tasks", 9, 3, 2),
+    ("teleport", 12, 3, 2),
+    ("shop", 15, 3, 2),
+    ("team", 27, 3, 1),
+    ("guild", 30, 3, 1),
+    ("friends", 33, 3, 1),
+    ("ranking", 37, 2, 1),
+    ("settings", 41, 3, 1),
+];
+
+fn image_stack(
+    host: &mut dyn ServerHost,
+    key: mod_api::ItemKey,
+    tile: &str,
+    label: &str,
+    hint: &str,
+) -> Option<mod_api::ItemStack> {
+    let mut stack = mod_api::ItemStack::new(key, 1)?;
+    stack
+        .apply_components(&Compound::from([(
+            "minecraft:item_model".into(),
+            Tag::String(format!("horizon_menu:tile/{tile}").into()),
+        )]))
+        .ok()?;
+    stack
+        .set_display(host, Some(&Text::literal(label)), &[Text::literal(hint)])
+        .ok()?;
+    Some(stack)
+}
+
 fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
     const MAIN_SLOTS: [usize; 8] = [1, 3, 5, 7, 10, 12, 14, 16];
-    let rows: u8 = if page.main || page.buttons.len() > 8 {
+    let art = page.main && tiles_ready(player.uuid());
+    let rows: u8 = if art {
+        6
+    } else if page.main || page.buttons.len() > 8 {
         3
     } else {
         2
@@ -464,7 +511,42 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
         icon: Icon::Close,
         action: Action::Close,
     };
-    let positions: Vec<_> = if page.main {
+    let positions: Vec<_> = if art {
+        for slot in 0..9 {
+            stacks[slot] = image_stack(
+                host,
+                keys[Icon::Action as usize],
+                &format!("banner-{slot}"),
+                &page.title,
+                &page.description,
+            );
+        }
+        for ((id, first, cols, rows), button) in CARD_TILES.into_iter().zip(page.buttons.drain(..8))
+        {
+            let Some(button) = button else { continue };
+            let hint = if matches!(button.action, Action::Unavailable) {
+                "尚未开放"
+            } else {
+                "点击选择"
+            };
+            for y in 0..rows {
+                for x in 0..cols {
+                    let slot = first + y * 9 + x;
+                    stacks[slot] = image_stack(
+                        host,
+                        keys[Icon::Action as usize],
+                        &format!("{id}-{}", y * cols + x),
+                        &button.label,
+                        hint,
+                    );
+                    if stacks[slot].is_some() {
+                        actions[slot] = Some(button.action.clone());
+                    }
+                }
+            }
+        }
+        (45..size - 1).take(page.buttons.len()).collect()
+    } else if page.main {
         MAIN_SLOTS
             .into_iter()
             .chain(18..size - 1)

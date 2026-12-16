@@ -3,6 +3,7 @@ use persistence::SavedPos;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+mod chat_packets;
 mod chat_style;
 mod menu;
 
@@ -156,6 +157,8 @@ impl Hooks for Mod {
     ) {
         let _ = chat_style::ensure_loaded(host);
         let _ = persistence::read(host, |_| ());
+        chat_packets::watch(host);
+        menu::forget_pack(event.player);
         menu::offer_pack(host, event.player);
     }
 
@@ -165,6 +168,7 @@ impl Hooks for Mod {
         event: &mut mod_api::PlayerLoggedOutEvent<'_>,
     ) {
         menu::forget_menu(event.player, None);
+        menu::forget_pack(event.player);
     }
 
     fn menu_clicked(
@@ -179,23 +183,21 @@ impl Hooks for Mod {
         menu::forget_menu(event.uuid, Some(event.window));
     }
 
-    fn server_chat(
+    fn resource_pack_status_v2(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::ServerChatEvent<'_>,
-    ) -> mod_api::Flow {
-        menu::prefix_chat(host, event);
-        mod_api::Flow::Continue
+        _: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::ResourcePackStatusV2Event<'_>,
+    ) {
+        menu::pack_status(event.player, event.pack, event.status);
     }
 
-    fn player_name_format(
+    fn server_packet(
         &self,
-        context: &dyn mod_api::LoopContext,
-        event: &mut mod_api::PlayerNameFormatEvent<'_>,
-    ) {
-        if context.side() == mod_api::LoopSide::Server {
-            chat_style::format_name(event);
-        }
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::ServerPacketEvent<'_>,
+    ) -> mod_api::Flow {
+        chat_packets::decorate(host, event);
+        mod_api::Flow::Continue
     }
 
     fn server_tick(
