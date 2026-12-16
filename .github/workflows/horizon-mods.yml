@@ -3,38 +3,203 @@ name: Horizon Server Plugins (WASM)
 on:
   push:
     branches: [horizon-mods-build]
+    paths:
+      - '.github/workflows/horizon-mods.yml'
+      - 'horizon-essentials-cn/**'
+      - '.cargo/**'
+      - 'rust-toolchain'
+      - 'rust-toolchain.toml'
   workflow_dispatch:
+
+# Complete the running build so it can publish its artifact and seed a cold cache.
+# GitHub replaces older pending pushes with the most recent one. Manual runs are separate.
+concurrency:
+  group: horizon-essentials-wasm-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  HORIZON_SDK: 7ec3f5b46c2cd06bff377e8080bffef3e7edff19
+  HORIZON_RUST: '1.99.1'
+  CARGO_TERM_COLOR: never
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/horizon-mods-build'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: cache-rust
+        with:
+          path: ~/.rustup/toolchains/${{ env.HORIZON_RUST }}-x86_64-unknown-linux-gnu
+          key: horizon-rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.HORIZON_RUST }}-wasm32-rust-src
+      - name: Set up the pinned Horizon Rust toolchain
+        id: compiler
+        shell: bash
+        run: |
+          if ! rustup run "$HORIZON_RUST" rustc -vV >/dev/null 2>&1 ||
+             ! rustup component list --toolchain "$HORIZON_RUST" --installed | grep -qx rust-src ||
+             ! rustup target list --toolchain "$HORIZON_RUST" --installed | grep -qx wasm32-unknown-unknown; then
+            rustup toolchain install "$HORIZON_RUST" --profile minimal --component rust-src --target wasm32-unknown-unknown
+          fi
+          rustup run "$HORIZON_RUST" rustc -vV | tee "$RUNNER_TEMP/horizon-rustc-version"
+          grep -Fqx "release: $HORIZON_RUST" "$RUNNER_TEMP/horizon-rustc-version"
+          echo "fingerprint=$(sha256sum "$RUNNER_TEMP/horizon-rustc-version" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         id: cache-cli
         with:
           path: ~/.cargo/bin/cargo-horizon-mod
-          key: cargo-horizon-mod-7ec3f5b46c
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            horizon-essentials-cn/.horizon
-            horizon-essentials-cn/target
-          key: cargo-build-7ec3f5b46c-${{ hashFiles('horizon-essentials-cn/Cargo.toml', 'horizon-essentials-cn/Cargo.lock') }}
-          restore-keys: |
-            cargo-build-7ec3f5b46c-
+          key: horizon-cli-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.HORIZON_SDK }}-${{ steps.compiler.outputs.fingerprint }}
       - name: Install cargo-horizon-mod
         if: steps.cache-cli.outputs.cache-hit != 'true'
-        run: cargo install --locked --git https://github.com/horizon-rust/horizon --rev 7ec3f5b46c2cd06bff377e8080bffef3e7edff19 cargo-horizon-mod
+        run: cargo +"$HORIZON_RUST" install --locked --git https://github.com/horizon-rust/horizon --rev "$HORIZON_SDK" cargo-horizon-mod
+      - uses: actions/cache/restore@v4
+        id: build-cache
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            horizon-essentials-cn/.horizon/sdk
+            horizon-essentials-cn/target/horizon-mod/horizon-wasm
+            horizon-essentials-cn/target/horizon-mod/wasm32-unknown-unknown/horizon-wasm
+            horizon-essentials-cn/target/horizon-mod/std-artifacts
+          key: horizon-deps-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.HORIZON_SDK }}-${{ steps.compiler.outputs.fingerprint }}-${{ hashFiles('horizon-essentials-cn/**/Cargo.toml', 'horizon-essentials-cn/Cargo.lock', '.cargo/config', '.cargo/config.toml') }}
       - name: Build .hmod with cargo-horizon-mod
         working-directory: horizon-essentials-cn
-        run: cargo horizon-mod build --wasm
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test ! -e target/horizon-mod/horizon_essentials_cn.hmod
+          test -f Cargo.lock
+          cargo horizon-mod build --wasm
+      - name: Check the new package, environment pin and dependency lock
+        working-directory: horizon-essentials-cn
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import subprocess
+          import tomllib
+          import zipfile
+
+          path = Path("target/horizon-mod/horizon_essentials_cn.hmod")
+          # The pinned Horizon CLI does not pass --locked to the child Cargo;
+          # verify checked-in, post-build, staged and embedded resolution before upload.
+          lock = subprocess.check_output(
+              ["git", "show", "HEAD:horizon-essentials-cn/Cargo.lock"]
+          )
+          assert Path("Cargo.lock").read_bytes() == lock, "Build changed the committed Cargo.lock"
+
+          def external_packages(lock_bytes):
+              return {
+                  (pkg["name"], pkg["version"], pkg["source"], pkg.get("checksum"))
+                  for pkg in tomllib.loads(lock_bytes.decode())["package"] if "source" in pkg
+              }
+
+          staged_lock = Path("target/horizon-mod/group/Cargo.lock").read_bytes()
+          changed = external_packages(staged_lock) - external_packages(lock)
+          assert not changed, f"Staged build resolved unreviewed external dependencies: {sorted(changed)}"
+          with zipfile.ZipFile(path) as mod:
+              assert mod.testzip() is None, "Bad .hmod archive"
+              assert mod.read("Cargo.lock") == lock
+              manifest = tomllib.loads(mod.read("horizon-mod.toml").decode())
+              cargo = tomllib.loads(mod.read("Cargo.toml").decode())
+              wasm = mod.read("mod.wasm")
+              assert manifest["id"] == "horizon_essentials_cn"
+              assert cargo["package"]["metadata"]["horizon"]["sdk"] == os.environ["HORIZON_SDK"]
+              assert manifest["wasm"]["toolchain"].split()[0] == os.environ["HORIZON_RUST"]
+              assert wasm[:8] == b"\x00asm\x01\x00\x00\x00"
+              assert manifest["wasm"]["sha512"].lower() == hashlib.sha512(wasm).hexdigest()
+          summary = (
+              f"Source: {os.environ['GITHUB_SHA']}\n"
+              f"hmod SHA-256: {hashlib.sha256(path.read_bytes()).hexdigest()}\n"
+              f"Cargo.lock SHA-256: {hashlib.sha256(lock).hexdigest()}\n"
+          )
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("## Horizon WASM package\n\n```text\n" + summary + "```\n")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: horizon-essentials-cn-hmod
-          path: horizon-essentials-cn/target/horizon-mod/*.hmod
+          path: horizon-essentials-cn/target/horizon-mod/horizon_essentials_cn.hmod
+          if-no-files-found: error
+      - name: Remove this project's outputs from the dependency cache
+        if: github.event_name == 'push' && steps.build-cache.outputs.cache-hit != 'true'
+        working-directory: horizon-essentials-cn
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
+          assert workspace.is_absolute() and workspace.resolve(strict=True) == workspace
+
+          def verified_directory(parent, parts):
+              path = parent
+              for part in parts:
+                  path = path / part
+                  if path.is_symlink():
+                      raise RuntimeError(f"Refusing symlinked cache path: {path}")
+                  if not path.is_dir():
+                      return None
+              assert path.resolve(strict=True) == path and path.is_relative_to(workspace)
+              return path
+
+          project = verified_directory(workspace, ("horizon-essentials-cn",))
+          assert project is not None and Path.cwd() == project
+          target = verified_directory(project, ("target", "horizon-mod"))
+          assert target is not None
+          owned_dir = re.compile(r"horizon-essentials-cn-[0-9a-f]{16}")
+          owned_file = re.compile(
+              r"(?:lib)?horizon_essentials_cn(?:-[0-9a-f]{16})?"
+              r"(?:\.(?:d|rlib|rmeta|wasm|o)|\.[A-Za-z0-9_.]+\.rcgu\.o)"
+          )
+          for parts in (("horizon-wasm",), ("wasm32-unknown-unknown", "horizon-wasm"), ("std-artifacts",)):
+              base = verified_directory(target, parts)
+              if base is None:
+                  continue
+              for current, directories, files in os.walk(base, followlinks=False):
+                  parent = Path(current)
+                  assert parent.resolve(strict=True) == parent and parent.is_relative_to(base)
+                  for name in directories[:]:
+                      entry = parent / name
+                      if entry.is_symlink():
+                          raise RuntimeError(f"Refusing symlink in cache tree: {entry}")
+                      if owned_dir.fullmatch(name):
+                          shutil.rmtree(entry)
+                          directories.remove(name)
+                  for name in files:
+                      entry = parent / name
+                      if entry.is_symlink():
+                          raise RuntimeError(f"Refusing symlink in cache tree: {entry}")
+                      if owned_file.fullmatch(name):
+                          assert entry.is_file()
+                          entry.unlink()
+          PY
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && steps.build-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            horizon-essentials-cn/.horizon/sdk
+            horizon-essentials-cn/target/horizon-mod/horizon-wasm
+            horizon-essentials-cn/target/horizon-mod/wasm32-unknown-unknown/horizon-wasm
+            horizon-essentials-cn/target/horizon-mod/std-artifacts
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
