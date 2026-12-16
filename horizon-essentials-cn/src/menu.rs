@@ -289,10 +289,9 @@ pub(crate) fn prefix_chat(host: &dyn ServerHost, event: &mut mod_api::ServerChat
     };
 
     let styled = |label, color: &str| {
-        Text::literal(label).with_style(mod_api::TextStyle {
-            color: Some(color.to_owned()),
-            ..mod_api::TextStyle::default()
-        })
+        let mut text = Text::literal(label);
+        text.style.color = Some(color.to_owned());
+        text
     };
     // Use standard glyphs so clients that skip the optional pack still get readable chat.
     *event.message = styled(format!("{symbol} "), "white")
