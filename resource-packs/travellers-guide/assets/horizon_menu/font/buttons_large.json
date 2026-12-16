@@ -1,0 +1,31 @@
+{
+    "providers":  [
+                      {
+                          "ascent":  7,
+                          "height":  70,
+                          "file":  "horizon_menu:font/buttons/tasks.png",
+                          "type":  "bitmap",
+                          "chars":  [
+                                        ""
+                                    ]
+                      },
+                      {
+                          "ascent":  7,
+                          "height":  70,
+                          "file":  "horizon_menu:font/buttons/teleport.png",
+                          "type":  "bitmap",
+                          "chars":  [
+                                        ""
+                                    ]
+                      },
+                      {
+                          "ascent":  7,
+                          "height":  70,
+                          "file":  "horizon_menu:font/buttons/shop.png",
+                          "type":  "bitmap",
+                          "chars":  [
+                                        ""
+                                    ]
+                      }
+                  ]
+}

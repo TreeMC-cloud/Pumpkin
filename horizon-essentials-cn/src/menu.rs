@@ -408,6 +408,98 @@ fn entry(
     )
 }
 
+fn illustrated_menu(page_number: usize, actions: Vec<Tag>) -> Compound {
+    let cards = [
+        (
+            "horizon_menu:buttons_large",
+            "\u{e100}",
+            "/menu unavailable_tasks",
+            70,
+        ),
+        (
+            "horizon_menu:buttons_large",
+            "\u{e101}",
+            "/menu teleport",
+            70,
+        ),
+        (
+            "horizon_menu:buttons_large",
+            "\u{e102}",
+            "/menu unavailable_shop",
+            70,
+        ),
+        (
+            "horizon_menu:buttons_medium",
+            "\u{e103}",
+            "/menu unavailable_team",
+            48,
+        ),
+        (
+            "horizon_menu:buttons_medium",
+            "\u{e104}",
+            "/menu unavailable_guild",
+            48,
+        ),
+        (
+            "horizon_menu:buttons_medium",
+            "\u{e105}",
+            "/menu unavailable_friends",
+            48,
+        ),
+        (
+            "horizon_menu:buttons_small",
+            "\u{e106}",
+            "/menu unavailable_ranking",
+            32,
+        ),
+        ("horizon_menu:buttons_small", "\u{e107}", "/menu info", 32),
+    ];
+    let page_number = page_number.clamp(1, 4);
+    let mut body = Vec::new();
+    for (font, glyph, line, height) in &cards[(page_number - 1) * 2..page_number * 2] {
+        let rows = ((*height + 8) / 9) as usize;
+        body.push(Tag::compound([
+            ("type", s("minecraft:plain_message")),
+            ("width", Tag::Int(280)),
+            (
+                "contents",
+                Tag::compound([
+                    ("text", s(&format!("{glyph}{}", "\n".repeat(rows)))),
+                    ("font", s(font)),
+                    (
+                        "click_event",
+                        Tag::compound([("action", s("run_command")), ("command", s(line))]),
+                    ),
+                ]),
+            ),
+        ]));
+    }
+    let mut navigation = actions;
+    if page_number > 1 {
+        navigation.push(command(
+            "上一页",
+            &format!("/menu cards_{}", page_number - 1),
+        ));
+    }
+    if page_number < 4 {
+        navigation.push(command(
+            "下一页",
+            &format!("/menu cards_{}", page_number + 1),
+        ));
+    }
+    let mut dialog = form(
+        "Horizon · 旅行者手册",
+        &format!("图形菜单 · 第 {page_number}/4 页"),
+        &[],
+        navigation,
+    );
+    let body_key = "body".into();
+    let description = dialog.remove(&body_key).expect("menu has body");
+    body.insert(0, description);
+    dialog.insert(body_key, Tag::List(body));
+    dialog
+}
+
 pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
     let admin = player
         .permission_level(host)
@@ -438,37 +530,39 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             });
             let mut dialog = form(&config.title, &config.description, &[], actions);
             if art_ready {
-                let mut layers = vec![
-                    Tag::compound([("text", s("\u{e000}")), ("font", s("horizon_menu:art"))]),
-                    Tag::compound([("text", s("\u{e001}")), ("font", s("horizon_menu:space"))]),
-                ];
-                for (label, line) in &config.buttons {
-                    layers.push(Tag::compound([
-                        ("text", s(&format!("  {label}  \n"))),
-                        ("color", s("white")),
-                        ("bold", Tag::Byte(1)),
-                        (
-                            "click_event",
-                            Tag::compound([("action", s("run_command")), ("command", s(line))]),
-                        ),
-                    ]));
+                if let Some(Tag::List(actions)) = dialog.remove(&"actions".into()) {
+                    dialog = illustrated_menu(1, actions);
                 }
-                for _ in config.buttons.len()..6 {
-                    layers.push(s("\n"));
-                }
-                let banner = Tag::compound([
-                    ("type", s("minecraft:plain_message")),
-                    ("width", Tag::Int(280)),
-                    (
-                        "contents",
-                        Tag::compound([("text", s("")), ("extra", Tag::List(layers))]),
-                    ),
-                ]);
-                let body_key = "body".into();
-                let description = dialog.remove(&body_key).expect("menu has body");
-                dialog.insert(body_key, Tag::List(vec![banner, description]));
             }
             dialog
+        }
+        key if key.starts_with("cards_") => {
+            let pack_ready = {
+                let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+                config
+                    .as_ref()
+                    .and_then(|config| config.pack.as_ref())
+                    .is_some_and(|pack| {
+                        loaded_packs()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(&player.uuid())
+                            == Some(&pack.id)
+                    })
+            };
+            if !pack_ready {
+                let _ = player.tell(
+                    host,
+                    Text::literal("请先加载菜单资源包。输入 /menu 使用普通菜单。"),
+                );
+                return;
+            }
+            let page = key["cards_".len()..].parse().unwrap_or(1);
+            illustrated_menu(page, vec![command("返回主菜单", "/menu")])
+        }
+        key if key.starts_with("unavailable_") => {
+            let _ = player.tell(host, Text::literal("这个功能尚未开放。"));
+            return;
         }
         "homes" => page(
             "我的家",

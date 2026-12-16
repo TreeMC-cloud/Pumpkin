@@ -1,0 +1,31 @@
+{
+    "providers":  [
+                      {
+                          "ascent":  7,
+                          "height":  48,
+                          "file":  "horizon_menu:font/buttons/team.png",
+                          "type":  "bitmap",
+                          "chars":  [
+                                        ""
+                                    ]
+                      },
+                      {
+                          "ascent":  7,
+                          "height":  48,
+                          "file":  "horizon_menu:font/buttons/guild.png",
+                          "type":  "bitmap",
+                          "chars":  [
+                                        ""
+                                    ]
+                      },
+                      {
+                          "ascent":  7,
+                          "height":  48,
+                          "file":  "horizon_menu:font/buttons/friends.png",
+                          "type":  "bitmap",
+                          "chars":  [
+                                        ""
+                                    ]
+                      }
+                  ]
+}

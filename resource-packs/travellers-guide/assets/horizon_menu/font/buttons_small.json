@@ -1,0 +1,22 @@
+{
+    "providers":  [
+                      {
+                          "ascent":  7,
+                          "height":  32,
+                          "file":  "horizon_menu:font/buttons/ranking.png",
+                          "type":  "bitmap",
+                          "chars":  [
+                                        ""
+                                    ]
+                      },
+                      {
+                          "ascent":  7,
+                          "height":  32,
+                          "file":  "horizon_menu:font/buttons/settings.png",
+                          "type":  "bitmap",
+                          "chars":  [
+                                        ""
+                                    ]
+                      }
+                  ]
+}
