@@ -1,4 +1,5 @@
 use crate::chat_style::{self, Edit};
+use crate::menu_footer;
 use crate::sidebar_profile::{Builder as SidebarProfileBuilder, Profile as SidebarProfile};
 use mod_api::{Compound, PlayerRef, ServerHost, Tag, Text};
 use std::collections::HashMap;
@@ -412,7 +413,8 @@ static ICON_KEYS: OnceLock<[mod_api::ItemKey; Icon::ITEMS.len()]> = OnceLock::ne
 #[derive(Clone)]
 enum Action {
     Run(String),
-    Prompt(String),
+    Prompt { usage: String, back: Option<String> },
+    PageInfo(String),
     Unavailable,
     Notice(&'static str),
     ReadOnly,
@@ -471,8 +473,19 @@ fn submit(label: &str, usage: &str) -> Button {
     Button {
         label: label.to_owned(),
         icon: Icon::Action,
-        action: Action::Prompt(usage.to_owned()),
+        action: Action::Prompt {
+            usage: usage.to_owned(),
+            back: None,
+        },
     }
+}
+
+fn submit_from(label: &str, usage: &str, back: &str) -> Button {
+    let mut button = submit(label, usage);
+    if let Action::Prompt { back: previous, .. } = &mut button.action {
+        *previous = Some(back.to_owned());
+    }
+    button
 }
 
 fn form(title: &str, description: &str, buttons: Vec<Button>) -> Page {
@@ -489,7 +502,10 @@ fn page(title: &str, description: &str, mut actions: Vec<Button>) -> Page {
     form(title, description, actions)
 }
 
-fn entry(title: &str, description: &str, action: Button, back: &str) -> Page {
+fn entry(title: &str, description: &str, mut action: Button, back: &str) -> Page {
+    if let Action::Prompt { back: previous, .. } = &mut action.action {
+        *previous = Some(back.to_owned());
+    }
     form(
         title,
         description,
@@ -654,6 +670,43 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
     } else {
         Text::literal(&page.title)
     };
+    let mut footer = Vec::new();
+    let mut alias_slot = None;
+    // Keep the illustrated main and both teleport layouts byte-for-byte in their original slots.
+    if !page.main && key != "teleport" {
+        let occupied: Vec<_> = (0..size)
+            .map(|slot| page.buttons.get(slot).is_some_and(Option::is_some))
+            .collect();
+        let existing_back = page.buttons.iter().rev().flatten().find_map(|button| {
+            if let Action::Run(line) = &button.action
+                && button.label.starts_with("返回")
+                && (line == "/menu" || line.starts_with("/menu "))
+            {
+                Some((button.label.as_str(), line.as_str()))
+            } else {
+                None
+            }
+        });
+        let slots = menu_footer::slots(
+            &occupied,
+            !page.description.trim().is_empty(),
+            existing_back.is_some(),
+        );
+        if let Some(slot) = slots.info {
+            footer.push((
+                slot,
+                Button {
+                    label: "页面说明".to_owned(),
+                    icon: Icon::Quest,
+                    action: Action::PageInfo(page.description.clone()),
+                },
+            ));
+        }
+        if let Some((slot, (label, line))) = slots.back.zip(existing_back) {
+            alias_slot = Some(slot);
+            footer.push((slot, Button::new(label, line, Icon::Back)));
+        }
+    }
     let positions: Vec<_> = if art {
         for ((first, cols, rows), button) in CARD_AREAS.into_iter().zip(page.buttons.drain(..8)) {
             let Some(button) = button else { continue };
@@ -713,6 +766,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
         .into_iter()
         .zip(page.buttons.drain(..))
         .filter_map(|(slot, button)| button.map(|button| (slot, button)))
+        .chain(footer)
         .chain([(size - 1, close)])
     {
         if toolbar && button.icon == Icon::Close {
@@ -734,13 +788,16 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
             Action::ReadOnly => "仅显示当前状态，不会修改称号",
             Action::EditStyle { .. } => "点击保存并立即应用",
             Action::Run(line) if line.starts_with("/menu badge_") => "点击预览，不会发放",
-            Action::Prompt(_) => "点击查看聊天输入格式",
+            Action::Prompt { .. } => "点击查看指令，不会执行",
+            Action::PageInfo(_) => "点击查看页面说明",
             Action::Close => "关闭旅行者手册",
             Action::Run(_) if page.main => &page.description,
             Action::Run(_) => "点击选择",
         };
         let mut lore = vec![Text::literal(hint)];
-        if !page.main && !page.description.is_empty() {
+        if let Action::PageInfo(text) = &button.action {
+            lore.extend(menu_footer::wrap_tip(text).into_iter().map(Text::literal));
+        } else if !page.main && alias_slot != Some(slot) && !page.description.is_empty() {
             lore.push(Text::literal(&page.description));
         }
         let mut label = Text::literal(&button.label);
@@ -841,9 +898,13 @@ pub(crate) fn click(host: &mut dyn ServerHost, event: &mod_api::MenuClickedEvent
                 crate::run_menu_command(host, player, &line);
             }
         }
-        Action::Prompt(usage) => {
+        Action::Prompt { usage, back } => {
             host.close_menu(event.uuid);
-            let _ = player.tell(host, Text::literal(format!("请在聊天栏输入 {usage}")));
+            let hint = menu_footer::prompt_hint(&usage, back.as_deref());
+            let _ = player.tell(host, Text::literal(hint));
+        }
+        Action::PageInfo(text) => {
+            let _ = player.tell(host, Text::literal(text));
         }
         Action::Unavailable => {
             let _ = player.tell(host, Text::literal("这个功能尚未开放。"));
@@ -951,7 +1012,11 @@ fn style_editor(name: &str) -> Page {
                 Button::new(&label, &format!("/menu badge_{index}_{name}"), Icon::Quest)
             })
             .chain([
-                submit("输入自定义称号", &format!("/chatstyle title {name} <称号>")),
+                submit_from(
+                    "输入自定义称号",
+                    &format!("/chatstyle title {name} <称号>"),
+                    &format!("/menu style_{name}"),
+                ),
                 style_button("清除称号", name, Icon::Close, Edit::Title(String::new())),
                 Button::new(
                     "ID 颜色与渐变",

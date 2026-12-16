@@ -6,6 +6,7 @@ use std::sync::{Mutex, OnceLock};
 mod chat_packets;
 mod chat_style;
 mod menu;
+mod menu_footer;
 mod nameplates;
 mod sidebar_profile;
 
