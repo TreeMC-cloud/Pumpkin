@@ -1,0 +1,11 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "horizon_menu:font/travellers_banner.png",
+      "height": 56,
+      "ascent": 51,
+      "chars": ["\ue000"]
+    }
+  ]
+}
