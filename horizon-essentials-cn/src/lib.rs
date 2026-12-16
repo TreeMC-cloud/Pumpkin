@@ -469,7 +469,7 @@ fn run_player_command<'a>(
         )
         .to_string(),
         "setspawn" | "setsurvival" => {
-            let survival = command == "setsurvival";
+            let survival = cmd == "setsurvival";
             let label = if survival { "生存大陆" } else { "主城" };
             let Some(p) = sender_player else {
                 reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
@@ -501,7 +501,7 @@ fn run_player_command<'a>(
             }
         }
         "spawn" | "survival" => {
-            let survival = command == "survival";
+            let survival = cmd == "survival";
             let label = if survival { "生存大陆" } else { "主城" };
             let Some(p) = sender_player else {
                 reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
