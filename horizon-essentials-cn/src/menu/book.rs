@@ -108,7 +108,10 @@ fn page_text(page: &Page, token: u32, art: bool) -> Vec<Value> {
 }
 
 fn packet(name: &str, body: Vec<u8>) -> ClientboundPlayPacket {
-    ClientboundPlayPacket::new(name.parse().expect("valid packet ID"), body)
+    ClientboundPlayPacket::new(
+        mod_api::Identifier::parse(name).expect("valid packet ID"),
+        body,
+    )
 }
 
 pub(super) fn open(host: &mut dyn ServerHost, player: PlayerRef, page: &Page, art: bool) -> bool {
