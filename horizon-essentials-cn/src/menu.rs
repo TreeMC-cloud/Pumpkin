@@ -168,12 +168,12 @@ pub(crate) fn forget_pack(uuid: u128) {
     }
 }
 
-fn tiles_ready(uuid: u128) -> bool {
+fn panel_ready(uuid: u128) -> bool {
     let config = CONFIG.lock().unwrap_or_else(|error| error.into_inner());
     let Some(pack) = config.as_ref().and_then(|config| config.pack.as_ref()) else {
         return false;
     };
-    pack.url.ends_with("/horizon-traveller-grid-v2.zip")
+    pack.url.ends_with("/horizon-traveller-panel-v3.zip")
         && PACKS_READY
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -461,21 +461,29 @@ fn main_page(admin: bool) -> Page {
 }
 
 // After a 9-slot banner: three 3×2 cards, three 3×1 cards and two smaller cards.
-const CARD_TILES: [(&str, usize, usize, usize); 8] = [
-    ("tasks", 9, 3, 2),
-    ("teleport", 12, 3, 2),
-    ("shop", 15, 3, 2),
-    ("team", 27, 3, 1),
-    ("guild", 30, 3, 1),
-    ("friends", 33, 3, 1),
-    ("ranking", 37, 2, 1),
-    ("settings", 41, 3, 1),
+const CARD_AREAS: [(usize, usize, usize); 8] = [
+    (9, 3, 2),
+    (12, 3, 2),
+    (15, 3, 2),
+    (27, 3, 1),
+    (30, 3, 1),
+    (33, 3, 1),
+    (37, 2, 1),
+    (41, 3, 1),
 ];
 
-fn image_stack(
+fn panel_title(title: &str, layout: u32) -> Text {
+    let glyph = char::from_u32(0xE200 + layout).expect("panel variant");
+    let mut art = Text::literal(format!("{glyph}\u{e204}"));
+    art.style.font = Some("horizon_menu:panel".into());
+    art.style.color = Some("white".into());
+    art.style.shadow_color = Some(0);
+    Text::literal("").append(art).append(Text::literal(title))
+}
+
+fn invisible_button(
     host: &mut dyn ServerHost,
     key: mod_api::ItemKey,
-    tile: &str,
     label: &str,
     hint: &str,
 ) -> Option<mod_api::ItemStack> {
@@ -483,7 +491,7 @@ fn image_stack(
     stack
         .apply_components(&Compound::from([(
             "minecraft:item_model".into(),
-            Tag::String(format!("horizon_menu:tile/{tile}").as_str().into()),
+            Tag::String("horizon_menu:invisible".into()),
         )]))
         .ok()?;
     stack
@@ -494,7 +502,7 @@ fn image_stack(
 
 fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
     const MAIN_SLOTS: [usize; 8] = [1, 3, 5, 7, 10, 12, 14, 16];
-    let art = page.main && tiles_ready(player.uuid());
+    let art = page.main && panel_ready(player.uuid());
     let rows: u8 = if art {
         6
     } else if page.main || page.buttons.len() > 8 {
@@ -511,37 +519,27 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
         icon: Icon::Close,
         action: Action::Close,
     };
+    let title = if art {
+        let layout =
+            u32::from(page.buttons[1].is_some()) | (u32::from(page.buttons[7].is_some()) << 1);
+        panel_title(&page.title, layout)
+    } else {
+        Text::literal(&page.title)
+    };
     let positions: Vec<_> = if art {
-        for slot in 0..9 {
-            stacks[slot] = image_stack(
-                host,
-                keys[Icon::Action as usize],
-                &format!("banner-{slot}"),
-                &page.title,
-                &page.description,
-            );
-        }
-        for ((id, first, cols, rows), button) in CARD_TILES.into_iter().zip(page.buttons.drain(..8))
-        {
+        for ((first, cols, rows), button) in CARD_AREAS.into_iter().zip(page.buttons.drain(..8)) {
             let Some(button) = button else { continue };
             let hint = if matches!(button.action, Action::Unavailable) {
                 "尚未开放"
             } else {
                 "点击选择"
             };
+            let stack = invisible_button(host, keys[Icon::Action as usize], &button.label, hint);
             for y in 0..rows {
                 for x in 0..cols {
                     let slot = first + y * 9 + x;
-                    stacks[slot] = image_stack(
-                        host,
-                        keys[Icon::Action as usize],
-                        &format!("{id}-{}", y * cols + x),
-                        &button.label,
-                        hint,
-                    );
-                    if stacks[slot].is_some() {
-                        actions[slot] = Some(button.action.clone());
-                    }
+                    stacks[slot] = stack.clone();
+                    actions[slot] = Some(button.action.clone());
                 }
             }
         }
@@ -599,13 +597,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
         }
     }
     let uuid = player.uuid();
-    match host.open_menu(
-        uuid,
-        rows,
-        Text::literal(&page.title),
-        stacks,
-        mod_api::MenuReplace::InPlace,
-    ) {
+    match host.open_menu(uuid, rows, title, stacks, mod_api::MenuReplace::InPlace) {
         Ok(Some(window)) => {
             OPEN_MENUS
                 .lock()
