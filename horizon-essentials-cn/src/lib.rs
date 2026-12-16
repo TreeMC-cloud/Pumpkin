@@ -105,6 +105,7 @@ impl Hooks for Mod {
     ) {
         event.commands.extend([
             mod_api::Command::new("menu"),
+            mod_api::Command::new("menupack"),
             mod_api::Command::new("menu <page:word>"),
             mod_api::Command::op("essentials_menu_reload <config:text>", 4),
             mod_api::Command::new("ping"),
@@ -186,6 +187,15 @@ impl Hooks for Mod {
         menu::forget_menu(event.uuid, Some(event.window));
     }
 
+    fn server_chat(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::ServerChatEvent<'_>,
+    ) -> mod_api::Flow {
+        menu::prefix_chat(host, event);
+        mod_api::Flow::Continue
+    }
+
     fn resource_pack_status_v2(
         &self,
         _: &mut dyn mod_api::ServerHost,
@@ -258,6 +268,12 @@ impl Hooks for Mod {
                 reply_to(host, sender_player, &reply);
                 return mod_api::Flow::Cancel;
             }
+            "menupack" => {
+                if let Some(player) = sender_player {
+                    menu::offer_pack(host, player.uuid());
+                }
+                return mod_api::Flow::Cancel;
+            }
             "menu" => {
                 if let Some(player) = sender_player {
                     let page = match event.command.argument("page") {
@@ -274,9 +290,15 @@ impl Hooks for Mod {
             }
             _ => {}
         }
-        run_player_command(host, sender_player, cmd, event.command.dimension, |name| {
-            event.command.argument(name)
-        })
+        let sub = event.command.literals.get(1).map_or("", String::as_str);
+        run_player_command(
+            host,
+            sender_player,
+            cmd,
+            sub,
+            event.command.dimension,
+            |name| event.command.argument(name),
+        )
     }
 }
 
@@ -291,16 +313,7 @@ fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerR
     {
         return;
     }
-    let dimension = host
-        .levels()
-        .list_levels()
-        .into_iter()
-        .find(|level| {
-            level
-                .online_players(host)
-                .is_some_and(|players| players.iter().any(|online| online.uuid() == player.uuid()))
-        })
-        .map_or(mod_api::DimensionKey::OVERWORLD, |level| level.dimension());
+    let dimension = player_dimension(host, player);
     let target = if command == "tpa" {
         value
             .and_then(|name| {
@@ -315,17 +328,40 @@ fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerR
         None
     };
     let text = value.map(|text| mod_api::CommandArgumentValue::String(text.to_owned()));
-    run_player_command(host, Some(player), command, dimension, |key| match key {
-        "target" => target.as_ref(),
-        "text" => text.as_ref(),
-        _ => None,
-    });
+    run_player_command(
+        host,
+        Some(player),
+        command,
+        "",
+        dimension,
+        |key| match key {
+            "target" => target.as_ref(),
+            "text" => text.as_ref(),
+            _ => None,
+        },
+    );
+}
+
+fn player_dimension(
+    host: &dyn mod_api::ServerHost,
+    player: mod_api::PlayerRef,
+) -> mod_api::DimensionKey {
+    host.levels()
+        .list_levels()
+        .into_iter()
+        .find(|level| {
+            level
+                .online_players(host)
+                .is_some_and(|players| players.iter().any(|online| online.uuid() == player.uuid()))
+        })
+        .map_or(mod_api::DimensionKey::OVERWORLD, |level| level.dimension())
 }
 
 fn run_player_command<'a>(
     host: &mut dyn mod_api::ServerHost,
     sender_player: Option<mod_api::PlayerRef>,
     cmd: &str,
+    sub: &str,
     dimension: mod_api::DimensionKey,
     argument: impl Fn(&str) -> Option<&'a mod_api::CommandArgumentValue>,
 ) -> mod_api::Flow {
@@ -619,12 +655,6 @@ fn run_player_command<'a>(
             }
         }
         "eco" => {
-            let sub = event
-                .command
-                .literals
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or("");
             let Some(mod_api::CommandArgumentValue::Player(target)) = argument("target").cloned()
             else {
                 reply_to(host, sender_player, "§c[经济] 请指定在线玩家。");

@@ -69,12 +69,18 @@ struct MenuConfig {
     description: String,
     buttons: Vec<(String, &'static str)>,
     pack: Option<mod_api::ResourcePackOffer>,
+    chat_title: String,
+    chat_staff_title: String,
+    chat_player_titles: HashMap<String, String>,
 }
 
 fn parse_config(input: &str) -> Result<MenuConfig, usize> {
     let mut title = None;
     let mut description = None;
     let mut buttons = Vec::new();
+    let mut chat_title = None;
+    let mut chat_staff_title = None;
+    let mut chat_player_titles = HashMap::new();
     let mut pack_url = None;
     let mut pack_sha1 = None;
     for (index, line) in input.lines().enumerate() {
@@ -111,6 +117,24 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
         match key.trim() {
             "title" if title.is_none() => title = Some(value.to_owned()),
             "description" if description.is_none() => description = Some(value.to_owned()),
+            "chat_title" if chat_title.is_none() => chat_title = Some(value.to_owned()),
+            "chat_staff_title" if chat_staff_title.is_none() => {
+                chat_staff_title = Some(value.to_owned())
+            }
+            key if key.starts_with("chat_title.") => {
+                let username = &key["chat_title.".len()..];
+                if username.is_empty()
+                    || username.len() > 16
+                    || !username
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    || chat_player_titles
+                        .insert(username.to_ascii_lowercase(), value.to_owned())
+                        .is_some()
+                {
+                    return Err(error);
+                }
+            }
             key => {
                 let (_, command) = LINKS.iter().find(|(id, _)| *id == key).ok_or(error)?;
                 if buttons.iter().any(|(_, existing)| existing == command) {
@@ -128,7 +152,9 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
             let id = u128::from_str_radix(&sha1[..32], 16).map_err(|_| 0usize)?;
             let mut pack = mod_api::ResourcePackOffer::new(id, url);
             pack.sha1 = sha1.to_ascii_lowercase();
-            pack.prompt = Some(Text::literal("加载旅行者手册的菜单插图"));
+            pack.prompt = Some(Text::literal(
+                "下载世界图标与旅行者手册插图。跳过也能进服。",
+            ));
             Some(pack)
         }
         (None, None) => None,
@@ -139,6 +165,9 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
         description: description.ok_or(0usize)?,
         buttons,
         pack,
+        chat_title: chat_title.unwrap_or_else(|| "旅人".to_owned()),
+        chat_staff_title: chat_staff_title.unwrap_or_else(|| "管理员".to_owned()),
+        chat_player_titles,
     })
 }
 
@@ -226,6 +255,53 @@ pub(crate) fn reload(host: &mut dyn ServerHost, encoded: &str) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+pub(crate) fn prefix_chat(host: &dyn ServerHost, event: &mut mod_api::ServerChatEvent<'_>) {
+    let Some(player) = host.player(event.player) else {
+        return;
+    };
+    let (symbol, world, color) = match crate::player_dimension(host, player) {
+        mod_api::DimensionKey::OVERWORLD => ("⛰", "主世界", "#79C88A"),
+        mod_api::DimensionKey::NETHER => ("♨", "下界", "#EB876F"),
+        mod_api::DimensionKey::END => ("☄", "末地", "#BEA3EC"),
+        _ => ("◇", "其他世界", "gray"),
+    };
+    let staff = player
+        .permission_level(host)
+        .is_some_and(|level| level >= 2);
+    let title = {
+        let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        config
+            .as_ref()
+            .map(|config| {
+                config
+                    .chat_player_titles
+                    .get(&event.username.to_ascii_lowercase())
+                    .unwrap_or(if staff {
+                        &config.chat_staff_title
+                    } else {
+                        &config.chat_title
+                    })
+                    .clone()
+            })
+            .unwrap_or_else(|| if staff { "管理员" } else { "旅人" }.to_owned())
+    };
+
+    let styled = |label, color: &str| {
+        Text::literal(label).with_style(mod_api::TextStyle {
+            color: Some(color.to_owned()),
+            ..mod_api::TextStyle::default()
+        })
+    };
+    // Use standard glyphs so clients that skip the optional pack still get readable chat.
+    *event.message = styled(format!("{symbol} "), "white")
+        .append(styled(format!("[{world}] "), color))
+        .append(styled(
+            format!("[{title}] "),
+            if staff { "gold" } else { "yellow" },
+        ))
+        .append(std::mem::take(event.message));
 }
 
 fn player_list(host: &dyn ServerHost, viewer: PlayerRef, requested: usize) -> Page {
