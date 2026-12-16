@@ -8,6 +8,7 @@ mod chat_style;
 mod menu;
 mod menu_footer;
 mod nameplates;
+mod sidebar_art;
 mod sidebar_profile;
 
 mod persistence;
@@ -97,6 +98,14 @@ fn resolve_papi(
     PlayerDisplay::capture(host, player, online_count, max_players).legacy(template)
 }
 
+fn sidebar_glyph(glyph: char) -> mod_api::Text {
+    let mut text = mod_api::Text::literal(glyph.to_string());
+    text.style.font = Some(sidebar_art::FONT.to_owned());
+    text.style.color = Some("white".to_owned());
+    text.style.shadow_color = Some(0);
+    text
+}
+
 fn build_sidebar(
     host: &dyn mod_api::ServerHost,
     player: mod_api::PlayerRef,
@@ -110,20 +119,39 @@ fn build_sidebar(
         let mut title = mod_api::Text::literal(profile.title.render(&values));
         title.style.color = Some("#EAC478".to_owned());
         title.style.bold = Some(true);
-        let rows = profile
-            .rows
-            .iter()
-            .map(|row| {
-                let mut left = mod_api::Text::literal(row.left.render(&values));
-                left.style.color = Some("#E2E8EF".to_owned());
-                let right = row.right.as_ref().map(|template| {
-                    let mut value = mod_api::Text::literal(template.render(&values));
-                    value.style.color = Some("#9CDCC4".to_owned());
-                    value
-                });
-                mod_api::SidebarLine::new(left, right)
-            })
-            .collect();
+        let art = profile
+            .art
+            .as_ref()
+            .filter(|art| art.ready_for(menu::applied_pack_sha1(player.uuid()).as_deref()));
+        if art.is_some_and(|art| art.badge) {
+            title = mod_api::Text::literal("")
+                .append(sidebar_glyph(sidebar_art::BADGE))
+                .append(mod_api::Text::literal(" "))
+                .append(title);
+        }
+        let mut rows = Vec::new();
+        if art.is_some_and(|art| art.separator) {
+            rows.push(mod_api::SidebarLine::new(
+                sidebar_glyph(sidebar_art::SEPARATOR),
+                None,
+            ));
+        }
+        rows.extend(profile.rows.iter().enumerate().map(|(index, row)| {
+            let mut left = mod_api::Text::literal(row.left.render(&values));
+            left.style.color = Some("#E2E8EF".to_owned());
+            if let Some(icon) = art.and_then(|art| art.icons[index]) {
+                left = mod_api::Text::literal("")
+                    .append(sidebar_glyph(icon.glyph()))
+                    .append(mod_api::Text::literal(" "))
+                    .append(left);
+            }
+            let right = row.right.as_ref().map(|template| {
+                let mut value = mod_api::Text::literal(template.render(&values));
+                value.style.color = Some("#9CDCC4".to_owned());
+                value
+            });
+            mod_api::SidebarLine::new(left, right)
+        }));
         return mod_api::Sidebar::new(title, rows);
     }
 

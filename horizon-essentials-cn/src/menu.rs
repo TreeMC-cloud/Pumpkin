@@ -240,6 +240,16 @@ pub(crate) fn title_pack_ready(uuid: u128) -> bool {
     ready_panel(uuid).is_some_and(|panel| panel.badges)
 }
 
+/// The SHA of the pack this viewer actually applied, not the offered/pending pack.
+pub(crate) fn applied_pack_sha1(uuid: u128) -> Option<String> {
+    let config = CONFIG.lock().unwrap_or_else(|error| error.into_inner());
+    let pack = config.as_ref()?.pack.as_ref()?;
+    let ready = PACKS_READY
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    (ready.as_ref()?.get(&uuid) == Some(&pack.id)).then(|| pack.sha1.clone())
+}
+
 fn ready_panel(uuid: u128) -> Option<Panel> {
     let config = CONFIG.lock().unwrap_or_else(|error| error.into_inner());
     let pack = config.as_ref()?.pack.as_ref()?;

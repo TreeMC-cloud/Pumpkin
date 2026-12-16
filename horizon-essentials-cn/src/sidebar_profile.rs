@@ -1,3 +1,5 @@
+use crate::sidebar_art::{Art, Builder as ArtBuilder};
+
 pub(crate) const MAX_LINES: usize = 15;
 const MAX_TITLE_CHARS: usize = 48;
 const MAX_LINE_CHARS: usize = 100;
@@ -116,6 +118,7 @@ pub(crate) enum Error {
     TooManyRows,
     MissingTitle,
     MissingRows,
+    GraphicOptions,
 }
 
 fn validate(value: &str, limit: usize) -> Result<(), Error> {
@@ -126,7 +129,14 @@ fn validate(value: &str, limit: usize) -> Result<(), Error> {
         return Err(Error::TooLong);
     }
     if value.chars().any(|c| {
-        c.is_control() || matches!(c, '§' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        c.is_control()
+            || matches!(
+                c,
+                '§' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                    | '\u{e000}'..='\u{f8ff}'
+                    | '\u{f0000}'..='\u{ffffd}'
+                    | '\u{100000}'..='\u{10fffd}'
+            )
     }) {
         return Err(Error::UnsafeChar);
     }
@@ -163,6 +173,7 @@ impl Row {
 pub(crate) struct Profile {
     pub(crate) title: Template,
     pub(crate) rows: Vec<Row>,
+    pub(crate) art: Option<Art>,
 }
 
 #[derive(Default)]
@@ -170,12 +181,20 @@ pub(crate) struct Builder {
     enabled: Option<bool>,
     title: Option<Template>,
     rows: Vec<Row>,
+    art: ArtBuilder,
 }
 
 impl Builder {
     /// Returns false for keys owned by the existing menu config.
     pub(crate) fn setting(&mut self, key: &str, value: &str) -> Result<bool, Error> {
         let value = value.trim();
+        if self
+            .art
+            .setting(key, value)
+            .map_err(|_| Error::GraphicOptions)?
+        {
+            return Ok(true);
+        }
         match key {
             "sidebar_custom" => {
                 if self.enabled.is_some() {
@@ -213,9 +232,14 @@ impl Builder {
         if self.rows.is_empty() {
             return Err(Error::MissingRows);
         }
+        let art = self
+            .art
+            .finish(self.rows.len())
+            .map_err(|_| Error::GraphicOptions)?;
         Ok(Some(Profile {
             title,
             rows: self.rows,
+            art,
         }))
     }
 }
