@@ -2,7 +2,12 @@ use mod_api::{NETWORK_NBT_QUOTA, ServerChatEvent, ServerHost, ServerPacketEvent,
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-static SENDERS: Mutex<Option<HashMap<u128, Tag>>> = Mutex::new(None);
+struct SenderName {
+    plain: Tag,
+    graphical: Tag,
+}
+
+static SENDERS: Mutex<Option<HashMap<u128, SenderName>>> = Mutex::new(None);
 
 const PLAYER_CHAT: i32 = 66;
 
@@ -101,20 +106,24 @@ pub(crate) fn remember(host: &dyn ServerHost, event: &ServerChatEvent<'_>) {
         mod_api::DimensionKey::END => ("☄", "末地", "#BEA3EC"),
         _ => ("◇", "其他世界", "gray"),
     };
-    let mut prefix = Text::literal("")
+    let prefix = Text::literal("")
         .append(colored(format!("{symbol} "), "white"))
         .append(colored(format!("[{world}] "), color));
-    if !style.title.is_empty() {
-        prefix = prefix.append(colored(format!("[{}] ", style.title), "gold"));
-    }
-    let Ok(tag) = host.text_to_nbt(&prefix.append(name)) else {
+    let sender_name = |graphics| {
+        let mut prefix = prefix.clone();
+        if let Some(title) = crate::chat_style::title_display(&style.title, graphics) {
+            prefix = prefix.append(title).append(Text::literal(" "));
+        }
+        host.text_to_nbt(&prefix.append(name.clone()))
+    };
+    let (Ok(plain), Ok(graphical)) = (sender_name(false), sender_name(true)) else {
         return;
     };
     SENDERS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get_or_insert_with(HashMap::new)
-        .insert(event.player, tag);
+        .insert(event.player, SenderName { plain, graphical });
 }
 
 pub(crate) fn decorate(event: &mut ServerPacketEvent<'_>) {
@@ -124,11 +133,19 @@ pub(crate) fn decorate(event: &mut ServerPacketEvent<'_>) {
     let Some((sender, start, end, original_name)) = sender_component(event.body) else {
         return;
     };
+    let graphics = crate::menu::title_pack_ready(event.player);
     let Some(mut tag) = SENDERS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .as_ref()
         .and_then(|names| names.get(&sender))
+        .map(|name| {
+            if graphics {
+                &name.graphical
+            } else {
+                &name.plain
+            }
+        })
         .cloned()
     else {
         return;

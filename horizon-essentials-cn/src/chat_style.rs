@@ -224,3 +224,28 @@ pub(crate) fn apply_name(style: &Style, name: &mut Text) {
     }
     *name = styled;
 }
+pub(crate) const BADGES: [(&str, char); 5] = [
+    ("红石精英", '\u{e300}'),
+    ("创世之星", '\u{e301}'),
+    ("深海领主", '\u{e302}'),
+    ("建筑大师", '\u{e303}'),
+    ("屠龙勇士", '\u{e304}'),
+];
+
+pub(crate) fn title_display(title: &str, graphics: bool) -> Option<mod_api::Text> {
+    if title.is_empty() {
+        return None;
+    }
+    if graphics {
+        if let Some((_, glyph)) = BADGES.iter().find(|(label, _)| *label == title) {
+            let mut art = mod_api::Text::literal(glyph.to_string());
+            art.style.font = Some("horizon_menu:badges".into());
+            art.style.color = Some("white".into());
+            art.style.shadow_color = Some(0);
+            return Some(art);
+        }
+    }
+    let mut text = mod_api::Text::literal(format!("[{title}]"));
+    text.style.color = Some("gold".into());
+    Some(text)
+}

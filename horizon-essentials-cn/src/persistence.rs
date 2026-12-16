@@ -15,6 +15,7 @@ pub(crate) struct SavedPos {
 pub(crate) struct SavedState {
     pub(crate) homes: HashMap<u128, HashMap<String, SavedPos>>,
     pub(crate) spawn: Option<SavedPos>,
+    pub(crate) survival: Option<SavedPos>,
     pub(crate) balances: HashMap<u128, i64>,
     pub(crate) sidebar_hidden: HashSet<u128>,
 }

@@ -171,6 +171,11 @@ pub(crate) fn forget_pack(uuid: u128) {
 #[derive(Clone, Copy)]
 struct Panel {
     toolbar: bool,
+    badges: bool,
+}
+
+pub(crate) fn title_pack_ready(uuid: u128) -> bool {
+    ready_panel(uuid).is_some_and(|panel| panel.badges)
 }
 
 fn ready_panel(uuid: u128) -> Option<Panel> {
@@ -189,7 +194,11 @@ fn ready_panel(uuid: u128) -> Option<Panel> {
         return None;
     }
     Some(Panel {
-        toolbar: file == "horizon-traveller-panel-v9.zip",
+        toolbar: matches!(
+            file,
+            "horizon-traveller-panel-v9.zip" | "horizon-traveller-panel-v10.zip"
+        ),
+        badges: file == "horizon-traveller-panel-v10.zip",
     })
 }
 
@@ -284,7 +293,7 @@ fn player_list(host: &dyn ServerHost, viewer: PlayerRef, requested: usize) -> Pa
         ));
     }
     actions.push(command("手动输入玩家 ID", "/menu tpa"));
-    actions.push(command("返回玩家传送", "/menu teleport"));
+    actions.push(command("返回玩家传送", "/menu player_teleport"));
     let description = if names.is_empty() {
         "当前没有其他在线玩家。".to_owned()
     } else {
@@ -531,12 +540,16 @@ fn invisible_button(
     Some(stack)
 }
 
-fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
+fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str) {
     const MAIN_SLOTS: [usize; 8] = [1, 3, 5, 7, 10, 12, 14, 16];
     let panel = page.main.then(|| ready_panel(player.uuid())).flatten();
     let art = panel.is_some();
     let toolbar = panel.is_some_and(|panel| panel.toolbar);
-    let rows: u8 = if art {
+    let badges = title_pack_ready(player.uuid());
+    let destinations = badges && key == "teleport";
+    let rows: u8 = if destinations {
+        4
+    } else if art {
         6
     } else if page.main || page.buttons.len() > 8 {
         3
@@ -556,6 +569,14 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
         let layout =
             u32::from(page.buttons[1].is_some()) | (u32::from(page.buttons[7].is_some()) << 1);
         panel_title(&page.title, layout, toolbar.then_some(&page.buttons[8..]))
+    } else if destinations {
+        let mut image = Text::literal("\u{e305}\u{e306}");
+        image.style.font = Some("horizon_menu:destinations".into());
+        image.style.color = Some("white".into());
+        image.style.shadow_color = Some(0);
+        Text::literal("")
+            .append(image)
+            .append(Text::literal(&page.title))
     } else {
         Text::literal(&page.title)
     };
@@ -592,6 +613,19 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
             }
         }
         (45..size - 1).take(page.buttons.len()).collect()
+    } else if destinations {
+        for (first, button) in [1, 5].into_iter().zip(page.buttons.drain(..2).flatten()) {
+            let stack =
+                invisible_button(host, keys[Icon::Action as usize], &button.label, "点击传送");
+            for row in 0..3 {
+                for column in 0..3 {
+                    let slot = first + row * 9 + column;
+                    stacks[slot] = stack.clone();
+                    actions[slot] = Some(button.action.clone());
+                }
+            }
+        }
+        (27..size - 1).take(page.buttons.len()).collect()
     } else if page.main {
         MAIN_SLOTS
             .into_iter()
@@ -633,6 +667,16 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
             lore.push(Text::literal(&page.description));
         }
         let mut label = Text::literal(&button.label);
+        if badges
+            && let Action::EditStyle {
+                edit: Edit::Title(title),
+                ..
+            } = &button.action
+            && chat_style::BADGES.iter().any(|(name, _)| *name == title)
+            && let Some(preview) = chat_style::title_display(title, true)
+        {
+            lore.insert(0, preview);
+        }
         if let Action::EditStyle {
             edit: Edit::Color(Some(color)),
             ..
@@ -808,53 +852,41 @@ fn style_editor(name: &str) -> Page {
     form(
         &format!("玩家样式 · {name}"),
         &format!("当前称号：{title} · ID 颜色：{color}"),
-        vec![
-            style_button(
-                "称号：冒险家",
-                name,
-                Icon::Quest,
-                Edit::Title("冒险家".to_owned()),
-            ),
-            style_button(
-                "称号：建造师",
-                name,
-                Icon::Quest,
-                Edit::Title("建造师".to_owned()),
-            ),
-            style_button(
-                "称号：旅行者",
-                name,
-                Icon::Quest,
-                Edit::Title("旅行者".to_owned()),
-            ),
-            submit("输入自定义称号", &format!("/chatstyle title {name} <称号>")),
-            style_button("清除称号", name, Icon::Close, Edit::Title(String::new())),
-            Button::new(
-                "ID 颜色与渐变",
-                &format!("/menu palette_{name}"),
-                Icon::Settings,
-            ),
-            style_button(
-                &format!("ID 粗体：{}", state(style.bold)),
-                name,
-                Icon::Action,
-                Edit::ToggleBold,
-            ),
-            style_button(
-                &format!("ID 斜体：{}", state(style.italic)),
-                name,
-                Icon::Action,
-                Edit::ToggleItalic,
-            ),
-            style_button(
-                &format!("ID 下划线：{}", state(style.underline)),
-                name,
-                Icon::Action,
-                Edit::ToggleUnderline,
-            ),
-            style_button("重置全部样式", name, Icon::Close, Edit::Reset),
-            command("返回玩家列表", "/menu styles_1"),
-        ],
+        chat_style::BADGES
+            .iter()
+            .map(|(title, _)| {
+                style_button(title, name, Icon::Quest, Edit::Title((*title).to_owned()))
+            })
+            .chain([
+                submit("输入自定义称号", &format!("/chatstyle title {name} <称号>")),
+                style_button("清除称号", name, Icon::Close, Edit::Title(String::new())),
+                Button::new(
+                    "ID 颜色与渐变",
+                    &format!("/menu palette_{name}"),
+                    Icon::Settings,
+                ),
+                style_button(
+                    &format!("ID 粗体：{}", state(style.bold)),
+                    name,
+                    Icon::Action,
+                    Edit::ToggleBold,
+                ),
+                style_button(
+                    &format!("ID 斜体：{}", state(style.italic)),
+                    name,
+                    Icon::Action,
+                    Edit::ToggleItalic,
+                ),
+                style_button(
+                    &format!("ID 下划线：{}", state(style.underline)),
+                    name,
+                    Icon::Action,
+                    Edit::ToggleUnderline,
+                ),
+                style_button("重置全部样式", name, Icon::Close, Edit::Reset),
+                command("返回玩家列表", "/menu styles_1"),
+            ])
+            .collect(),
     )
 }
 
@@ -917,6 +949,15 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             "/menu homes",
         ),
         "teleport" => page(
+            "目的地",
+            "",
+            vec![
+                command("主城广场", "/spawn"),
+                command("生存大陆", "/survival"),
+                command("玩家传送", "/menu player_teleport"),
+            ],
+        ),
+        "player_teleport" => page(
             "玩家传送",
             "传送请求需要对方同意。",
             vec![
@@ -932,7 +973,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             "发起传送请求",
             "输入想前往的在线玩家。",
             submit("发送请求", "/tpa <玩家>"),
-            "/menu teleport",
+            "/menu player_teleport",
         ),
         "economy" => page(
             "金币与转账",
@@ -987,6 +1028,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             vec![
                 Button::new("玩家称号与 ID 样式", "/menu styles_1", Icon::Player),
                 command("将这里设为主城", "/menu spawn_set"),
+                command("将这里设为生存大陆", "/menu survival_set"),
                 command("增加玩家金币", "/menu eco_give"),
                 command("扣减玩家金币", "/menu eco_take"),
                 command("设定玩家余额", "/menu eco_set"),
@@ -996,6 +1038,12 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             "设置主城",
             "主城会改为你当前站立的位置。",
             command("确认设置主城", "/setspawn"),
+            "/menu admin",
+        ),
+        "survival_set" if admin => entry(
+            "设置生存大陆传送点",
+            "请站在玩家可以安全落地的位置。",
+            command("确认设置生存大陆传送点", "/setsurvival"),
             "/menu admin",
         ),
         "eco_give" if admin => entry(
@@ -1025,5 +1073,5 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
         }
     };
 
-    show(host, player, page);
+    show(host, player, page, key);
 }

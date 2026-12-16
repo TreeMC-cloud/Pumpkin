@@ -6,6 +6,7 @@ use std::sync::{Mutex, OnceLock};
 mod chat_packets;
 mod chat_style;
 mod menu;
+mod nameplates;
 
 mod persistence;
 
@@ -106,6 +107,8 @@ impl Hooks for Mod {
             mod_api::Command::new("help_cn"),
             mod_api::Command::new("spawn"),
             mod_api::Command::op("setspawn", 2),
+            mod_api::Command::new("survival"),
+            mod_api::Command::op("setsurvival", 2),
             mod_api::Command::new("sethome"),
             mod_api::Command::new("sethome <name:word>"),
             mod_api::Command::new("home"),
@@ -168,6 +171,7 @@ impl Hooks for Mod {
         event: &mut mod_api::PlayerLoggedOutEvent<'_>,
     ) {
         chat_packets::forget(event.player);
+        nameplates::forget_viewer(event.player);
         menu::forget_menu(event.player, None);
         menu::forget_pack(event.player);
     }
@@ -232,6 +236,7 @@ impl Hooks for Mod {
         }
         let online_count = online.len();
         let max_players = host.server_max_players().unwrap_or(20);
+        nameplates::refresh(host, &online);
         for player in online {
             let hidden =
                 persistence::read(host, |data| data.sidebar_hidden.contains(&player.uuid()))
@@ -364,7 +369,7 @@ fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerR
     let mut parts = line.trim_start_matches('/').splitn(2, ' ');
     let Some(command) = parts.next() else { return };
     let value = parts.next();
-    if command == "setspawn"
+    if matches!(command, "setspawn" | "setsurvival")
         && !player
             .permission_level(host)
             .is_some_and(|level| level >= 2)
@@ -463,7 +468,9 @@ fn run_player_command<'a>(
             "§a/sb §7- 开关侧边栏记分板 | §a/papi <文本> §7- 测试PAPI变量"
         )
         .to_string(),
-        "setspawn" => {
+        "setspawn" | "setsurvival" => {
+            let survival = command == "setsurvival";
+            let label = if survival { "生存大陆" } else { "主城" };
             let Some(p) = sender_player else {
                 reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
                 return mod_api::Flow::Cancel;
@@ -474,12 +481,17 @@ fn run_player_command<'a>(
                 .filter(|pos| pos.iter().all(|v| v.is_finite()))
             {
                 persistence::change(host, |data| {
-                    data.spawn = Some(SavedPos {
+                    let target = if survival {
+                        &mut data.survival
+                    } else {
+                        &mut data.spawn
+                    };
+                    *target = Some(SavedPos {
                         dimension: dim_str.to_owned(),
                         pos,
                     });
                     Ok(format!(
-                        "§a[主城] 已将主城出生点设为 ({:.1}, {:.1}, {:.1})。",
+                        "§a[{label}] 传送点已设为 ({:.1}, {:.1}, {:.1})。",
                         pos[0], pos[1], pos[2]
                     ))
                 })
@@ -488,16 +500,29 @@ fn run_player_command<'a>(
                 "§c[错误] 无法获取当前坐标。".to_string()
             }
         }
-        "spawn" => {
+        "spawn" | "survival" => {
+            let survival = command == "survival";
+            let label = if survival { "生存大陆" } else { "主城" };
             let Some(p) = sender_player else {
                 reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
                 return mod_api::Flow::Cancel;
             };
-            let target = match persistence::read(host, |data| data.spawn.clone()) {
-                Ok(target) => target.unwrap_or(SavedPos {
+            let target = match persistence::read(host, |data| {
+                if survival {
+                    data.survival.clone()
+                } else {
+                    data.spawn.clone()
+                }
+            }) {
+                Ok(Some(target)) => target,
+                Ok(None) if !survival => SavedPos {
                     dimension: "minecraft:overworld".to_owned(),
                     pos: [0.5, 64.0, 0.5],
-                }),
+                },
+                Ok(None) => {
+                    reply_to(host, sender_player, "§e生存大陆传送点尚未设置。");
+                    return mod_api::Flow::Cancel;
+                }
                 Err(error) => {
                     reply_to(host, sender_player, &error);
                     return mod_api::Flow::Cancel;
@@ -507,7 +532,7 @@ fn run_player_command<'a>(
                 .teleport_to_level(host, &target.dimension, target.pos, None)
             {
                 format!(
-                    "§a[传送] 已传送至主城 ({:.1}, {:.1}, {:.1})。",
+                    "§a[传送] 已传送至{label} ({:.1}, {:.1}, {:.1})。",
                     target.pos[0], target.pos[1], target.pos[2]
                 )
             } else {
