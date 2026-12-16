@@ -147,9 +147,8 @@ pub(crate) fn decorate(event: &mut ServerPacketEvent<'_>) {
     let Ok(bytes) = tag.to_network_bytes() else {
         return;
     };
-    // Direct ChatType with two decorations. The literal translation key is
-    // the fallback format. Preserve the original narration translation.
-    let chat = b"%s: %s";
+    // The built-in narration format displays both arguments without angle brackets.
+    let chat = b"chat.type.text.narrate";
     let narration = b"chat.type.text.narrate";
     let mut bound = vec![0];
     for key in [chat.as_slice(), narration.as_slice()] {
