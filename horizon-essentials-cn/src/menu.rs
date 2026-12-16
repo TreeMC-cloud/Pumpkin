@@ -168,21 +168,29 @@ pub(crate) fn forget_pack(uuid: u128) {
     }
 }
 
-fn panel_ready(uuid: u128) -> bool {
+#[derive(Clone, Copy)]
+struct Panel {
+    toolbar: bool,
+}
+
+fn ready_panel(uuid: u128) -> Option<Panel> {
     let config = CONFIG.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(pack) = config.as_ref().and_then(|config| config.pack.as_ref()) else {
-        return false;
-    };
-    pack.url
-        .rsplit('/')
-        .next()
-        .is_some_and(|file| file.starts_with("horizon-traveller-panel-") && file.ends_with(".zip"))
-        && PACKS_READY
+    let pack = config.as_ref()?.pack.as_ref()?;
+    let file = pack.url.rsplit('/').next()?;
+    if !file.starts_with("horizon-traveller-panel-")
+        || !file.ends_with(".zip")
+        || PACKS_READY
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .as_ref()
             .and_then(|ready| ready.get(&uuid))
-            == Some(&pack.id)
+            != Some(&pack.id)
+    {
+        return None;
+    }
+    Some(Panel {
+        toolbar: file == "horizon-traveller-panel-v9.zip",
+    })
 }
 
 pub(crate) fn offer_pack(host: &mut dyn ServerHost, uuid: u128) {
@@ -288,7 +296,7 @@ fn player_list(host: &dyn ServerHost, viewer: PlayerRef, requested: usize) -> Pa
     form("选择在线玩家", &description, actions)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Icon {
     Quest,
     Travel,
@@ -475,9 +483,29 @@ const CARD_AREAS: [(usize, usize, usize); 8] = [
     (41, 3, 1),
 ];
 
-fn panel_title(title: &str, layout: u32) -> Text {
+const TOOLBAR: [(Icon, usize, usize); 6] = [
+    (Icon::Spawn, 45, 2),
+    (Icon::Home, 47, 1),
+    (Icon::Money, 48, 2),
+    (Icon::Clock, 50, 1),
+    (Icon::Admin, 51, 2),
+    (Icon::Close, 53, 1),
+];
+
+fn panel_title(title: &str, layout: u32, buttons: Option<&[Option<Button>]>) -> Text {
     let glyph = char::from_u32(0xE200 + layout).expect("panel variant");
-    let mut art = Text::literal(format!("{glyph}\u{e204}"));
+    let mut layers = format!("{glyph}\u{e204}");
+    if let Some(buttons) = buttons {
+        for (i, (icon, _, _)) in TOOLBAR.iter().enumerate() {
+            if matches!(icon, Icon::Close)
+                || buttons.iter().flatten().any(|button| button.icon == *icon)
+            {
+                layers.push(char::from_u32(0xE210 + i as u32).expect("toolbar glyph"));
+                layers.push('\u{e204}');
+            }
+        }
+    }
+    let mut art = Text::literal(layers);
     art.style.font = Some("horizon_menu:panel".into());
     art.style.color = Some("white".into());
     art.style.shadow_color = Some(0);
@@ -505,7 +533,9 @@ fn invisible_button(
 
 fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
     const MAIN_SLOTS: [usize; 8] = [1, 3, 5, 7, 10, 12, 14, 16];
-    let art = page.main && panel_ready(player.uuid());
+    let panel = page.main.then(|| ready_panel(player.uuid())).flatten();
+    let art = panel.is_some();
+    let toolbar = panel.is_some_and(|panel| panel.toolbar);
     let rows: u8 = if art {
         6
     } else if page.main || page.buttons.len() > 8 {
@@ -525,7 +555,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
     let title = if art {
         let layout =
             u32::from(page.buttons[1].is_some()) | (u32::from(page.buttons[7].is_some()) << 1);
-        panel_title(&page.title, layout)
+        panel_title(&page.title, layout, toolbar.then_some(&page.buttons[8..]))
     } else {
         Text::literal(&page.title)
     };
@@ -541,6 +571,21 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
             for y in 0..rows {
                 for x in 0..cols {
                     let slot = first + y * 9 + x;
+                    stacks[slot] = stack.clone();
+                    actions[slot] = Some(button.action.clone());
+                }
+            }
+        }
+        if toolbar {
+            for button in page.buttons.drain(..).flatten() {
+                let Some((_, first, width)) =
+                    TOOLBAR.iter().find(|(icon, _, _)| *icon == button.icon)
+                else {
+                    continue;
+                };
+                let stack =
+                    invisible_button(host, keys[Icon::Action as usize], &button.label, "点击选择");
+                for slot in *first..*first + *width {
                     stacks[slot] = stack.clone();
                     actions[slot] = Some(button.action.clone());
                 }
@@ -562,6 +607,16 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
         .filter_map(|(slot, button)| button.map(|button| (slot, button)))
         .chain([(size - 1, close)])
     {
+        if toolbar && button.icon == Icon::Close {
+            stacks[slot] = invisible_button(
+                host,
+                keys[Icon::Action as usize],
+                &button.label,
+                "关闭旅行者手册",
+            );
+            actions[slot] = Some(button.action);
+            continue;
+        }
         let Some(mut stack) = mod_api::ItemStack::new(keys[button.icon as usize], 1) else {
             continue;
         };
