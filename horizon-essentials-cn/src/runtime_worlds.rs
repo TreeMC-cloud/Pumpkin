@@ -154,6 +154,21 @@ fn edit<T>(
     })
 }
 
+pub(crate) fn private_flat_harbor(host: &mut dyn ServerHost) -> Result<bool, String> {
+    let record = match persistence::read(host, |data| data.runtime_worlds.get("harbor").cloned())? {
+        Some(record) => record,
+        None => return Ok(false),
+    };
+    let id = NAMES[0].1;
+    Ok(record.dimension_type == TYPE
+        && matches!(record.generator, Generator::Flat)
+        && record.auto_open
+        && !record.public
+        && !is_closing(id)
+        && !pending(&OPENING, id)
+        && host.runtime_levels().is_open(id))
+}
+
 pub(crate) fn command(
     host: &mut dyn ServerHost,
     player: Option<PlayerRef>,
@@ -235,6 +250,12 @@ fn run(
         return Ok(format!(
             "§a[世界] 已登记 {name}（未加载、未开放）。先用 /worlds load {name}。"
         ));
+    }
+    if name == "harbor"
+        && crate::harbor_writer::locked()
+        && matches!(action, "load" | "unload" | "setspawn" | "publish" | "tp")
+    {
+        return Err("§e[世界] 港城勘测或施工中；访客与状态切换暂缓。".to_string());
     }
     let record = get(host, name)?;
     let open = host.runtime_levels().is_open(id);
@@ -319,6 +340,9 @@ fn run(
             Ok("§a[世界] 入口已保存并保持不公开。请实测往返后再发布。".to_string())
         }
         "publish" => {
+            if name == "harbor" && !crate::harbor_writer::ready_for_publication(host) {
+                return Err("§e[世界] 河港须先有完整施工保存记录和管理员实际验收。".to_string());
+            }
             if !open || is_closing(id) || !record.auto_open || record.landing(id).is_none() {
                 return Err("§c[世界] 须先加载并设置、实测安全入口。".to_string());
             }

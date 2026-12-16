@@ -5,6 +5,7 @@ use std::sync::{Mutex, OnceLock};
 
 mod chat_packets;
 mod chat_style;
+mod harbor_writer;
 mod menu;
 mod nameplates;
 mod sidebar_profile;
@@ -158,6 +159,7 @@ pub struct Mod;
 impl Hooks for Mod {
     fn register(&self, registrar: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
         menu::register_clock(registrar);
+        harbor_writer::register(registrar);
     }
 
     fn register_commands(
@@ -181,6 +183,14 @@ impl Hooks for Mod {
             mod_api::Command::new("survival"),
             mod_api::Command::op("setsurvival", 2),
             mod_api::Command::new("harbor"),
+            mod_api::Command::op("harborbuild status", 2),
+            mod_api::Command::op(
+                "harborbuild survey <x:integer> <y:integer> <z:integer> <sha:word>",
+                2,
+            ),
+            mod_api::Command::op("harborbuild apply <sha:word>", 2),
+            mod_api::Command::op("harborbuild stop", 2),
+            mod_api::Command::op("harborbuild review <sha:word>", 2),
             mod_api::Command::new("worlds"),
             mod_api::Command::new("worlds list"),
             mod_api::Command::new("worlds where"),
@@ -303,6 +313,7 @@ impl Hooks for Mod {
         _: &mut mod_api::ServerTickEvent<'_>,
     ) {
         runtime_worlds::tick(host);
+        harbor_writer::server_tick(host);
         let should_update = {
             let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
             s.tick_counter += 1;
@@ -339,6 +350,32 @@ impl Hooks for Mod {
         }
     }
 
+    fn level_tick_post(&self, host: mod_api::HostSide, event: &mut mod_api::LevelTickPostEvent) {
+        if let mod_api::HostSide::Server(host) = host {
+            harbor_writer::level_tick(host, event.level);
+        }
+    }
+
+    fn level_save(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::LevelSaveEvent<'_>,
+    ) {
+        harbor_writer::level_saved(host, event.dimension);
+    }
+
+    fn entity_travel_to_dimension(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::EntityTravelToDimensionEvent,
+    ) -> mod_api::Flow {
+        if harbor_writer::locked() && event.dimension.to_string() == "horizon_essentials_cn:harbor"
+        {
+            return mod_api::Flow::Cancel;
+        }
+        mod_api::Flow::Continue
+    }
+
     fn run_mod_command(
         &self,
         host: &mut dyn mod_api::ServerHost,
@@ -353,6 +390,30 @@ impl Hooks for Mod {
             _ => None,
         };
         match cmd {
+            "harborbuild" => {
+                let action = event
+                    .command
+                    .literals
+                    .get(1)
+                    .map_or("status", String::as_str);
+                let hash = match event.command.argument("sha") {
+                    Some(mod_api::CommandArgumentValue::String(value)) => Some(value.as_str()),
+                    _ => None,
+                };
+                let integer = |name| match event.command.argument(name) {
+                    Some(mod_api::CommandArgumentValue::Integer(value)) => {
+                        i32::try_from(*value).ok()
+                    }
+                    _ => None,
+                };
+                let origin = integer("x")
+                    .zip(integer("y"))
+                    .zip(integer("z"))
+                    .map(|((x, y), z)| [x, y, z]);
+                let message = harbor_writer::command(host, sender_player, action, hash, origin);
+                reply_to(host, sender_player, &message);
+                return mod_api::Flow::Cancel;
+            }
             "harbor" | "worlds" => {
                 let word = |key| match event.command.argument(key) {
                     Some(mod_api::CommandArgumentValue::String(value)) => Some(value.as_str()),
