@@ -353,6 +353,7 @@ enum Action {
     Run(String),
     Prompt(String),
     Unavailable,
+    Notice(&'static str),
     EditStyle { name: String, edit: Edit },
     Close,
 }
@@ -540,6 +541,10 @@ fn invisible_button(
     Some(stack)
 }
 
+fn destination_slots(first: usize) -> impl Iterator<Item = usize> {
+    (0..3).flat_map(move |row| (0..3).map(move |column| first + row * 9 + column))
+}
+
 fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str) {
     const MAIN_SLOTS: [usize; 8] = [1, 3, 5, 7, 10, 12, 14, 16];
     let panel = page.main.then(|| ready_panel(player.uuid())).flatten();
@@ -565,6 +570,9 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
         icon: Icon::Close,
         action: Action::Close,
     };
+    let preview_title = enabled_badge_preview(key)
+        .and_then(|(index, _)| chat_style::BADGES.get(index).map(|(title, _)| *title))
+        .and_then(|title| chat_style::title_display(title, badges));
     let title = if art {
         let layout =
             u32::from(page.buttons[1].is_some()) | (u32::from(page.buttons[7].is_some()) << 1);
@@ -577,6 +585,10 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
         Text::literal("")
             .append(image)
             .append(Text::literal(&page.title))
+    } else if let Some(preview) = preview_title {
+        Text::literal("")
+            .append(preview)
+            .append(Text::literal("  称号预览"))
     } else {
         Text::literal(&page.title)
     };
@@ -615,14 +627,14 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
         (45..size - 1).take(page.buttons.len()).collect()
     } else if destinations {
         for (first, button) in [1, 5].into_iter().zip(page.buttons.drain(..2).flatten()) {
-            let stack =
-                invisible_button(host, keys[Icon::Action as usize], &button.label, "点击传送");
-            for row in 0..3 {
-                for column in 0..3 {
-                    let slot = first + row * 9 + column;
-                    stacks[slot] = stack.clone();
-                    actions[slot] = Some(button.action.clone());
-                }
+            let hint = match &button.action {
+                Action::Notice(message) => *message,
+                _ => "点击传送",
+            };
+            let stack = invisible_button(host, keys[Icon::Action as usize], &button.label, hint);
+            for slot in destination_slots(first) {
+                stacks[slot] = stack.clone();
+                actions[slot] = Some(button.action.clone());
             }
         }
         (27..size - 1).take(page.buttons.len()).collect()
@@ -656,7 +668,9 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
         };
         let hint = match &button.action {
             Action::Unavailable => "尚未开放",
+            Action::Notice(message) => *message,
             Action::EditStyle { .. } => "点击保存并立即应用",
+            Action::Run(line) if line.starts_with("/menu badge_") => "点击预览，不会发放",
             Action::Prompt(_) => "点击查看聊天输入格式",
             Action::Close => "关闭旅行者手册",
             Action::Run(_) if page.main => &page.description,
@@ -668,11 +682,9 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
         }
         let mut label = Text::literal(&button.label);
         if badges
-            && let Action::EditStyle {
-                edit: Edit::Title(title),
-                ..
-            } = &button.action
-            && chat_style::BADGES.iter().any(|(name, _)| *name == title)
+            && let Action::Run(line) = &button.action
+            && let Some((index, _)) = line.strip_prefix("/menu ").and_then(enabled_badge_preview)
+            && let Some((title, _)) = chat_style::BADGES.get(index)
             && let Some(preview) = chat_style::title_display(title, true)
         {
             lore.insert(0, preview);
@@ -773,6 +785,10 @@ pub(crate) fn click(host: &mut dyn ServerHost, event: &mod_api::MenuClickedEvent
         Action::Unavailable => {
             let _ = player.tell(host, Text::literal("这个功能尚未开放。"));
         }
+        Action::Notice(message) => {
+            host.close_menu(event.uuid);
+            let _ = player.tell(host, Text::literal(message));
+        }
         Action::EditStyle { name, edit } => apply_style(host, player, &name, edit),
         Action::Close => host.close_menu(event.uuid),
     }
@@ -850,12 +866,25 @@ fn style_editor(name: &str) -> Page {
         Some(chat_style::Color(start, end)) => format!("#{start:06X} → #{end:06X}"),
     };
     form(
-        &format!("玩家样式 · {name}"),
-        &format!("当前称号：{title} · ID 颜色：{color}"),
+        &format!(
+            "{name} · {}",
+            if style.title.chars().count() > 4 {
+                "自定义"
+            } else {
+                title
+            }
+        ),
+        &format!("玩家：{name} · 当前称号：{title} · ID 颜色：{color}"),
         chat_style::BADGES
             .iter()
-            .map(|(title, _)| {
-                style_button(title, name, Icon::Quest, Edit::Title((*title).to_owned()))
+            .enumerate()
+            .map(|(index, (badge, _))| {
+                let label = if *badge == style.title {
+                    format!("{badge} · 已佩戴")
+                } else {
+                    format!("{badge} · 预览")
+                };
+                Button::new(&label, &format!("/menu badge_{index}_{name}"), Icon::Quest)
             })
             .chain([
                 submit("输入自定义称号", &format!("/chatstyle title {name} <称号>")),
@@ -887,6 +916,64 @@ fn style_editor(name: &str) -> Page {
                 command("返回玩家列表", "/menu styles_1"),
             ])
             .collect(),
+    )
+}
+
+fn enabled_badge_preview(key: &str) -> Option<(usize, &str)> {
+    let (index, name) = key.strip_prefix("badge_")?.split_once('_')?;
+    let index = index.parse::<usize>().ok()?;
+    (index < chat_style::BADGES.len() && chat_style::valid_name(name)).then_some((index, name))
+}
+
+fn badge_preview(name: &str, index: usize) -> Page {
+    let (title, _) = chat_style::BADGES[index];
+    let style = chat_style::get(name);
+    let hint = if style.title == title {
+        format!("{name} 当前已佩戴此称号。")
+    } else {
+        format!("预览：{title}  {name}。确认发放前不会改变称号。")
+    };
+    let back = command("返回玩家样式", &format!("/menu style_{name}"));
+    let mut actions = Vec::new();
+    if style.title != title {
+        actions.push(style_button(
+            "确认发放此称号",
+            name,
+            Icon::Quest,
+            Edit::Title(title.to_owned()),
+        ));
+    }
+    actions.push(back);
+    form("称号预览", &hint, actions)
+}
+
+fn destinations_page(host: &dyn ServerHost) -> Page {
+    let (header, label, action) =
+        match crate::persistence::read(host, |data| data.survival.is_some()) {
+            Ok(true) => ("目的地", "生存大陆", Action::Run("/survival".to_owned())),
+            Ok(false) => (
+                "目的地 · 生存大陆未设置",
+                "生存大陆 · 尚未设置",
+                Action::Notice("生存大陆传送点尚未设置。"),
+            ),
+            Err(_) => (
+                "目的地 · 生存大陆暂不可用",
+                "生存大陆 · 暂不可用",
+                Action::Notice("暂时无法读取生存大陆传送点，请联系管理员。"),
+            ),
+        };
+    page(
+        header,
+        "",
+        vec![
+            command("主城广场", "/spawn"),
+            Button {
+                label: label.to_owned(),
+                icon: Icon::Action,
+                action,
+            },
+            command("玩家传送", "/menu player_teleport"),
+        ],
     )
 }
 
@@ -948,15 +1035,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             submit("确认删除", "/delhome <家名>"),
             "/menu homes",
         ),
-        "teleport" => page(
-            "目的地",
-            "",
-            vec![
-                command("主城广场", "/spawn"),
-                command("生存大陆", "/survival"),
-                command("玩家传送", "/menu player_teleport"),
-            ],
-        ),
+        "teleport" => destinations_page(host),
         "player_teleport" => page(
             "玩家传送",
             "传送请求需要对方同意。",
@@ -1003,6 +1082,13 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
                 ),
             ],
         ),
+        key if admin && enabled_badge_preview(key).is_some() => {
+            let _ = chat_style::ensure_loaded(host);
+            match enabled_badge_preview(key) {
+                Some((index, name)) => badge_preview(name, index),
+                None => return,
+            }
+        }
         key if admin && key.starts_with("styles_") => {
             let _ = chat_style::ensure_loaded(host);
             style_picker(host, key["styles_".len()..].parse().unwrap_or(1))
