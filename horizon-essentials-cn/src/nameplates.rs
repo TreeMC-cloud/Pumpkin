@@ -1,4 +1,4 @@
-use mod_api::{ClientboundPlayPacket, PlayerRef, ServerHost, TeamPacketSpec, TeamParameters, Text};
+use mod_api::{ClientboundPlayPacket, PlayerRef, ServerHost, TeamPacketSpec, TeamParameters};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -55,11 +55,11 @@ pub(crate) fn refresh(host: &mut dyn ServerHost, players: &[PlayerRef]) {
             if previous == Some(&next) {
                 continue;
             }
-            let Some(prefix) = crate::chat_style::title_display(title, graphics) else {
+            let Some(prefix) = crate::chat_style::title_prefix(title, graphics) else {
                 continue;
             };
             let mut parameters = TeamParameters::new();
-            parameters.prefix = Text::literal("").append(prefix).append(Text::literal(" "));
+            parameters.prefix = prefix;
             parameters.options = 1;
             let name = team_name(*uuid);
             let packet = if previous.is_some() {

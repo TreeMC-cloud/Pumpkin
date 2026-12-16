@@ -354,6 +354,7 @@ enum Action {
     Prompt(String),
     Unavailable,
     Notice(&'static str),
+    ReadOnly,
     EditStyle { name: String, edit: Edit },
     Close,
 }
@@ -588,7 +589,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
     } else if let Some(preview) = preview_title {
         Text::literal("")
             .append(preview)
-            .append(Text::literal("  称号预览"))
+            .append(Text::literal(format!("  {}", page.title)))
     } else {
         Text::literal(&page.title)
     };
@@ -669,6 +670,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
         let hint = match &button.action {
             Action::Unavailable => "尚未开放",
             Action::Notice(message) => *message,
+            Action::ReadOnly => "仅显示当前状态，不会修改称号",
             Action::EditStyle { .. } => "点击保存并立即应用",
             Action::Run(line) if line.starts_with("/menu badge_") => "点击预览，不会发放",
             Action::Prompt(_) => "点击查看聊天输入格式",
@@ -789,6 +791,7 @@ pub(crate) fn click(host: &mut dyn ServerHost, event: &mod_api::MenuClickedEvent
             host.close_menu(event.uuid);
             let _ = player.tell(host, Text::literal(message));
         }
+        Action::ReadOnly => {}
         Action::EditStyle { name, edit } => apply_style(host, player, &name, edit),
         Action::Close => host.close_menu(event.uuid),
     }
@@ -914,9 +917,31 @@ fn style_editor(name: &str) -> Page {
                 ),
                 style_button("重置全部样式", name, Icon::Close, Edit::Reset),
                 command("返回玩家列表", "/menu styles_1"),
+                equipped_title_button(name, &style.title),
             ])
             .collect(),
     )
+}
+
+fn equipped_title_button(name: &str, current: &str) -> Button {
+    let shown = if current.is_empty() {
+        "无称号"
+    } else {
+        current
+    };
+    let label = format!("当前佩戴：{shown}");
+    if let Some(index) = chat_style::BADGES
+        .iter()
+        .position(|(badge, _)| *badge == current)
+    {
+        Button::new(&label, &format!("/menu badge_{index}_{name}"), Icon::Quest)
+    } else {
+        Button {
+            label,
+            icon: Icon::Rank,
+            action: Action::ReadOnly,
+        }
+    }
 }
 
 fn enabled_badge_preview(key: &str) -> Option<(usize, &str)> {
@@ -926,16 +951,26 @@ fn enabled_badge_preview(key: &str) -> Option<(usize, &str)> {
 }
 
 fn badge_preview(name: &str, index: usize) -> Page {
-    let (title, _) = chat_style::BADGES[index];
     let style = chat_style::get(name);
-    let hint = if style.title == title {
-        format!("{name} 当前已佩戴此称号。")
+    badge_preview_for(name, index, &style.title)
+}
+
+fn badge_preview_for(name: &str, index: usize, current: &str) -> Page {
+    let (title, _) = chat_style::BADGES[index];
+    let equipped = current == title;
+    let current = if current.is_empty() {
+        "无称号"
     } else {
-        format!("预览：{title}  {name}。确认发放前不会改变称号。")
+        current
+    };
+    let hint = if equipped {
+        format!("玩家：{name} · 当前佩戴：{title}。此页只预览。")
+    } else {
+        format!("玩家：{name} · 当前佩戴：{current} · 正在预览：{title}。确认发放前不会变更。")
     };
     let back = command("返回玩家样式", &format!("/menu style_{name}"));
     let mut actions = Vec::new();
-    if style.title != title {
+    if !equipped {
         actions.push(style_button(
             "确认发放此称号",
             name,
@@ -944,7 +979,12 @@ fn badge_preview(name: &str, index: usize) -> Page {
         ));
     }
     actions.push(back);
-    form("称号预览", &hint, actions)
+    let header = if equipped {
+        "称号预览 · 已佩戴"
+    } else {
+        "称号预览 · 未佩戴"
+    };
+    form(header, &hint, actions)
 }
 
 fn destinations_page(host: &dyn ServerHost) -> Page {
@@ -1160,4 +1200,77 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
     };
 
     show(host, player, page, key);
+}
+
+#[cfg(test)]
+mod display_regression_tests {
+    use super::{
+        Action, Edit, badge_preview_for, destination_slots, enabled_badge_preview,
+        equipped_title_button,
+    };
+
+    #[test]
+    fn equipped_preview_has_no_edit_action() {
+        let page = badge_preview_for("Player_One", 2, "深海领主");
+        assert_eq!(page.title, "称号预览 · 已佩戴");
+        assert!(page.description.contains("当前佩戴：深海领主"));
+        assert_eq!(page.buttons.len(), 1);
+        assert!(matches!(
+            page.buttons[0].as_ref().map(|button| &button.action),
+            Some(Action::Run(_))
+        ));
+    }
+
+    #[test]
+    fn candidate_preview_displays_current_title_and_explicit_confirmation() {
+        let page = badge_preview_for("CustomUser", 0, "我的称号");
+        assert_eq!(page.title, "称号预览 · 未佩戴");
+        assert!(page.description.contains("当前佩戴：我的称号"));
+        assert!(page.description.contains("正在预览：红石精英"));
+        assert_eq!(page.buttons.len(), 2);
+        match page.buttons[0].as_ref().map(|button| &button.action) {
+            Some(Action::EditStyle {
+                name,
+                edit: Edit::Title(title),
+            }) => {
+                assert_eq!(name, "CustomUser");
+                assert_eq!(title, "红石精英");
+            }
+            _ => panic!("preview must require its explicit confirmation to edit"),
+        }
+    }
+
+    #[test]
+    fn current_badge_links_to_preview_not_to_title_edit() {
+        let current = equipped_title_button("Player_One", "深海领主");
+        assert_eq!(current.label, "当前佩戴：深海领主");
+        let Action::Run(line) = current.action else {
+            panic!("preset badge must open its preview");
+        };
+        assert_eq!(
+            line.strip_prefix("/menu ").and_then(enabled_badge_preview),
+            Some((2, "Player_One"))
+        );
+    }
+
+    #[test]
+    fn no_title_and_custom_title_are_read_only() {
+        for (shown, title) in [("无称号", ""), ("我的称号", "我的称号")] {
+            let status = equipped_title_button("Player_One", title);
+            assert_eq!(status.label, format!("当前佩戴：{shown}"));
+            assert!(matches!(status.action, Action::ReadOnly));
+        }
+    }
+
+    #[test]
+    fn destination_cards_cover_all_eighteen_original_slots() {
+        assert_eq!(
+            destination_slots(1).collect::<Vec<_>>(),
+            [1, 2, 3, 10, 11, 12, 19, 20, 21]
+        );
+        assert_eq!(
+            destination_slots(5).collect::<Vec<_>>(),
+            [5, 6, 7, 14, 15, 16, 23, 24, 25]
+        );
+    }
 }

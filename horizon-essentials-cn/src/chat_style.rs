@@ -249,3 +249,46 @@ pub(crate) fn title_display(title: &str, graphics: bool) -> Option<mod_api::Text
     text.style.color = Some("gold".into());
     Some(text)
 }
+
+/// Shared chat/team prefix so rendered badges keep the same visual gap in both places.
+pub(crate) fn title_prefix(title: &str, graphics: bool) -> Option<mod_api::Text> {
+    let display = title_display(title, graphics)?;
+    let gap = if display.style.font.as_deref() == Some("horizon_menu:badges") {
+        "  "
+    } else {
+        " "
+    };
+    Some(
+        mod_api::Text::literal("")
+            .append(display)
+            .append(mod_api::Text::literal(gap)),
+    )
+}
+
+#[cfg(test)]
+mod title_prefix_tests {
+    use super::{BADGES, title_prefix};
+
+    #[test]
+    fn graphical_and_plain_gaps_leave_the_nickname_separate() {
+        for (label, glyph) in BADGES {
+            let art = title_prefix(label, true).expect("known badge");
+            assert_eq!(art.plain(), format!("{glyph}  "));
+            assert_eq!(
+                art.children[0].style.font.as_deref(),
+                Some("horizon_menu:badges")
+            );
+            let plain = title_prefix(label, false).expect("text fallback");
+            assert_eq!(plain.plain(), format!("[{label}] "));
+            assert!(plain.children[0].style.font.is_none());
+        }
+    }
+
+    #[test]
+    fn custom_titles_keep_the_text_fallback_even_with_the_pack() {
+        let custom = title_prefix("我的称号", true).expect("custom title");
+        assert_eq!(custom.plain(), "[我的称号] ");
+        assert!(title_prefix("", true).is_none());
+        assert!(title_prefix("", false).is_none());
+    }
+}

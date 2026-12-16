@@ -111,8 +111,8 @@ pub(crate) fn remember(host: &dyn ServerHost, event: &ServerChatEvent<'_>) {
         .append(colored(format!("[{world}] "), color));
     let sender_name = |graphics| {
         let mut prefix = prefix.clone();
-        if let Some(title) = crate::chat_style::title_display(&style.title, graphics) {
-            prefix = prefix.append(title).append(Text::literal(" "));
+        if let Some(title) = crate::chat_style::title_prefix(&style.title, graphics) {
+            prefix = prefix.append(title);
         }
         host.text_to_nbt(&prefix.append(name.clone()))
     };
