@@ -18,6 +18,8 @@ pub(crate) struct SavedState {
     pub(crate) survival: Option<SavedPos>,
     pub(crate) balances: HashMap<u128, i64>,
     pub(crate) sidebar_hidden: HashSet<u128>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) runtime_worlds: HashMap<String, crate::runtime_worlds::WorldRecord>,
 }
 
 impl SavedState {
@@ -72,4 +74,44 @@ pub(crate) fn change<T>(
         .map_err(storage_error)?;
     *store = Some(next);
     Ok(result)
+}
+
+#[cfg(test)]
+mod runtime_world_schema_tests {
+    use super::SavedState;
+
+    #[test]
+    fn legacy_save_positions_and_balances_round_trip_without_a_new_field() {
+        let old = r#"{"spawn":{"dimension":"minecraft:overworld","pos":[4.5,64,5.5]},"survival":{"dimension":"minecraft:overworld","pos":[9,75,10]},"balances":{"17":123}}"#;
+        let legacy: SavedState = serde_json::from_str(old).unwrap();
+        assert!(legacy.runtime_worlds.is_empty());
+        let json = serde_json::to_value(&legacy).unwrap();
+        assert!(json.get("runtime_worlds").is_none());
+        assert_eq!(json["spawn"]["dimension"], "minecraft:overworld");
+        assert_eq!(json["spawn"]["pos"][0], 4.5);
+        assert_eq!(json["survival"]["pos"][1], 75.0);
+        assert_eq!(json["balances"]["17"], 123);
+    }
+
+    #[test]
+    fn settings_persist_and_old_readers_ignore_world_manager_field() {
+        let json = serde_json::json!({
+            "spawn":null, "survival":null, "runtime_worlds":{
+                "harbor":{"dimension_type":"minecraft:overworld","generator":"flat","seed":71,"auto_open":true}
+            }
+        });
+        let parsed: SavedState = serde_json::from_value(json).unwrap();
+        assert!(parsed.spawn.is_none() && parsed.survival.is_none());
+        let new = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(new["runtime_worlds"]["harbor"]["seed"], 71);
+        assert_eq!(new["runtime_worlds"]["harbor"]["auto_open"], true);
+        assert_eq!(new["runtime_worlds"]["harbor"]["public"], false);
+        #[derive(serde::Deserialize)]
+        struct Old {
+            spawn: Option<super::SavedPos>,
+            survival: Option<super::SavedPos>,
+        }
+        let old: Old = serde_json::from_value(new).unwrap();
+        assert!(old.spawn.is_none() && old.survival.is_none());
+    }
 }

@@ -5,6 +5,7 @@ use std::sync::{Mutex, OnceLock};
 
 mod chat_packets;
 mod chat_style;
+mod harbor_writer;
 mod menu;
 mod menu_footer;
 mod nameplates;
@@ -12,6 +13,7 @@ mod sidebar_art;
 mod sidebar_profile;
 
 mod persistence;
+mod runtime_worlds;
 
 #[derive(Default)]
 struct PluginState {
@@ -186,6 +188,7 @@ pub struct Mod;
 impl Hooks for Mod {
     fn register(&self, registrar: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
         menu::register_clock(registrar);
+        harbor_writer::register(registrar);
     }
 
     fn register_commands(
@@ -208,6 +211,26 @@ impl Hooks for Mod {
             mod_api::Command::op("setspawn", 2),
             mod_api::Command::new("survival"),
             mod_api::Command::op("setsurvival", 2),
+            mod_api::Command::new("harbor"),
+            mod_api::Command::op("harborbuild status", 2),
+            mod_api::Command::op(
+                "harborbuild survey <x:integer> <y:integer> <z:integer> <sha:word>",
+                2,
+            ),
+            mod_api::Command::op("harborbuild apply <sha:word>", 2),
+            mod_api::Command::op("harborbuild stop", 2),
+            mod_api::Command::op("harborbuild review <sha:word>", 2),
+            mod_api::Command::new("worlds"),
+            mod_api::Command::new("worlds list"),
+            mod_api::Command::new("worlds where"),
+            mod_api::Command::new("worlds info <world:word>"),
+            mod_api::Command::new("worlds tp <world:word>"),
+            mod_api::Command::op("worlds create <world:word> <generator:word> <seed:word>", 2),
+            mod_api::Command::op("worlds load <world:word>", 2),
+            mod_api::Command::op("worlds unload <world:word>", 2),
+            mod_api::Command::op("worlds setspawn <world:word>", 2),
+            mod_api::Command::op("worlds publish <world:word>", 2),
+            mod_api::Command::op("worlds unpublish <world:word>", 2),
             mod_api::Command::new("sethome"),
             mod_api::Command::new("sethome <name:word>"),
             mod_api::Command::new("home"),
@@ -318,6 +341,8 @@ impl Hooks for Mod {
         host: &mut dyn mod_api::ServerHost,
         _: &mut mod_api::ServerTickEvent<'_>,
     ) {
+        runtime_worlds::tick(host);
+        harbor_writer::server_tick(host);
         let should_update = {
             let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
             s.tick_counter += 1;
@@ -354,6 +379,32 @@ impl Hooks for Mod {
         }
     }
 
+    fn level_tick_post(&self, host: mod_api::HostSide, event: &mut mod_api::LevelTickPostEvent) {
+        if let mod_api::HostSide::Server(host) = host {
+            harbor_writer::level_tick(host, event.level);
+        }
+    }
+
+    fn level_save(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::LevelSaveEvent<'_>,
+    ) {
+        harbor_writer::level_saved(host, event.dimension);
+    }
+
+    fn entity_travel_to_dimension(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::EntityTravelToDimensionEvent,
+    ) -> mod_api::Flow {
+        if harbor_writer::locked() && event.dimension.to_string() == "horizon_essentials_cn:harbor"
+        {
+            return mod_api::Flow::Cancel;
+        }
+        mod_api::Flow::Continue
+    }
+
     fn run_mod_command(
         &self,
         host: &mut dyn mod_api::ServerHost,
@@ -368,6 +419,51 @@ impl Hooks for Mod {
             _ => None,
         };
         match cmd {
+            "harborbuild" => {
+                let action = event
+                    .command
+                    .literals
+                    .get(1)
+                    .map_or("status", String::as_str);
+                let hash = match event.command.argument("sha") {
+                    Some(mod_api::CommandArgumentValue::String(value)) => Some(value.as_str()),
+                    _ => None,
+                };
+                let integer = |name| match event.command.argument(name) {
+                    Some(mod_api::CommandArgumentValue::Integer(value)) => {
+                        i32::try_from(*value).ok()
+                    }
+                    _ => None,
+                };
+                let origin = integer("x")
+                    .zip(integer("y"))
+                    .zip(integer("z"))
+                    .map(|((x, y), z)| [x, y, z]);
+                let message = harbor_writer::command(host, sender_player, action, hash, origin);
+                reply_to(host, sender_player, &message);
+                return mod_api::Flow::Cancel;
+            }
+            "harbor" | "worlds" => {
+                let word = |key| match event.command.argument(key) {
+                    Some(mod_api::CommandArgumentValue::String(value)) => Some(value.as_str()),
+                    _ => None,
+                };
+                let reply = if cmd == "harbor" {
+                    runtime_worlds::command(host, sender_player, "tp", Some("harbor"), None, None)
+                } else {
+                    let op = event.command.literals.get(1).map_or("list", String::as_str);
+                    runtime_worlds::command(
+                        host,
+                        sender_player,
+                        op,
+                        word("world"),
+                        word("generator"),
+                        word("seed"),
+                    )
+                };
+                reply_to(host, sender_player, &reply);
+                return mod_api::Flow::Cancel;
+            }
             "essentials_menu_reload" => {
                 if !matches!(event.source, mod_api::CommandSource::Console { .. }) {
                     return mod_api::Flow::Cancel;
@@ -460,14 +556,9 @@ impl Hooks for Mod {
             _ => {}
         }
         let sub = event.command.literals.get(1).map_or("", String::as_str);
-        run_player_command(
-            host,
-            sender_player,
-            cmd,
-            sub,
-            event.command.dimension,
-            |name| event.command.argument(name),
-        )
+        run_player_command(host, sender_player, cmd, sub, |name| {
+            event.command.argument(name)
+        })
     }
 }
 
@@ -482,7 +573,6 @@ fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerR
     {
         return;
     }
-    let dimension = player_dimension(host, player);
     let target = if command == "tpa" {
         value
             .and_then(|name| {
@@ -497,33 +587,21 @@ fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerR
         None
     };
     let text = value.map(|text| mod_api::CommandArgumentValue::String(text.to_owned()));
-    run_player_command(
-        host,
-        Some(player),
-        command,
-        "",
-        dimension,
-        |key| match key {
-            "target" => target.as_ref(),
-            "text" => text.as_ref(),
-            _ => None,
-        },
-    );
+    run_player_command(host, Some(player), command, "", |key| match key {
+        "target" => target.as_ref(),
+        "text" => text.as_ref(),
+        _ => None,
+    });
 }
 
-fn player_dimension(
+fn vanilla_player_position(
     host: &dyn mod_api::ServerHost,
     player: mod_api::PlayerRef,
-) -> mod_api::DimensionKey {
-    host.levels()
-        .list_levels()
-        .into_iter()
-        .find(|level| {
-            level
-                .online_players(host)
-                .is_some_and(|players| players.iter().any(|online| online.uuid() == player.uuid()))
-        })
-        .map_or(mod_api::DimensionKey::OVERWORLD, |level| level.dimension())
+) -> Option<SavedPos> {
+    let dimension = host.players().player_dimension(player)?.to_string();
+    let pos = player.entity().position(host)?;
+    (runtime_worlds::is_vanilla(&dimension) && runtime_worlds::valid_position(pos))
+        .then_some(SavedPos { dimension, pos })
 }
 
 fn run_player_command<'a>(
@@ -531,15 +609,8 @@ fn run_player_command<'a>(
     sender_player: Option<mod_api::PlayerRef>,
     cmd: &str,
     sub: &str,
-    dimension: mod_api::DimensionKey,
     argument: impl Fn(&str) -> Option<&'a mod_api::CommandArgumentValue>,
 ) -> mod_api::Flow {
-    let dim_str = match dimension {
-        mod_api::DimensionKey::NETHER => "minecraft:the_nether",
-        mod_api::DimensionKey::END => "minecraft:the_end",
-        _ => "minecraft:overworld",
-    };
-
     let reply: String = match cmd {
         "ping" => {
             if let Some(p) = sender_player {
@@ -581,21 +652,15 @@ fn run_player_command<'a>(
                 reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
                 return mod_api::Flow::Cancel;
             };
-            if let Some(pos) = p
-                .entity()
-                .position(host)
-                .filter(|pos| pos.iter().all(|v| v.is_finite()))
-            {
+            if let Some(saved) = vanilla_player_position(host, p) {
+                let pos = saved.pos;
                 persistence::change(host, |data| {
                     let target = if survival {
                         &mut data.survival
                     } else {
                         &mut data.spawn
                     };
-                    *target = Some(SavedPos {
-                        dimension: dim_str.to_owned(),
-                        pos,
-                    });
+                    *target = Some(saved);
                     Ok(format!(
                         "§a[{label}] 传送点已设为 ({:.1}, {:.1}, {:.1})。",
                         pos[0], pos[1], pos[2]
@@ -603,7 +668,7 @@ fn run_player_command<'a>(
                 })
                 .unwrap_or_else(|error| error)
             } else {
-                "§c[错误] 无法获取当前坐标。".to_string()
+                "§c[错误] 无法确认安全的原版世界坐标；旧位置没有更改。".to_string()
             }
         }
         "spawn" | "survival" => {
@@ -634,6 +699,12 @@ fn run_player_command<'a>(
                     return mod_api::Flow::Cancel;
                 }
             };
+            if !runtime_worlds::is_vanilla(&target.dimension)
+                || !runtime_worlds::valid_position(target.pos)
+            {
+                reply_to(host, sender_player, "§c目标存档维度或坐标未知；没有传送。");
+                return mod_api::Flow::Cancel;
+            }
             if p.entity()
                 .teleport_to_level(host, &target.dimension, target.pos, None)
             {
@@ -654,19 +725,13 @@ fn run_player_command<'a>(
                 Some(mod_api::CommandArgumentValue::String(v)) => v.clone(),
                 _ => "default".to_string(),
             };
-            if let Some(pos) = p
-                .entity()
-                .position(host)
-                .filter(|pos| pos.iter().all(|v| v.is_finite()))
-            {
+            if let Some(saved) = vanilla_player_position(host, p) {
+                let pos = saved.pos;
                 persistence::change(host, |data| {
-                    data.homes.entry(p.uuid()).or_default().insert(
-                        name.clone(),
-                        SavedPos {
-                            dimension: dim_str.to_owned(),
-                            pos,
-                        },
-                    );
+                    data.homes
+                        .entry(p.uuid())
+                        .or_default()
+                        .insert(name.clone(), saved);
                     Ok(format!(
                         "§a[家] 已设置家 '{}' ({:.1}, {:.1}, {:.1})。",
                         name, pos[0], pos[1], pos[2]
@@ -674,7 +739,7 @@ fn run_player_command<'a>(
                 })
                 .unwrap_or_else(|error| error)
             } else {
-                "§c[错误] 无法获取当前坐标。".to_string()
+                "§c[错误] 无法确认安全的原版世界坐标；旧位置没有更改。".to_string()
             }
         }
         "home" => {
@@ -699,6 +764,12 @@ fn run_player_command<'a>(
                 }
             };
             match saved {
+                Some(home)
+                    if !runtime_worlds::is_vanilla(&home.dimension)
+                        || !runtime_worlds::valid_position(home.pos) =>
+                {
+                    "§c[家] 原存档维度或坐标未知；没有传送。".to_string()
+                }
                 Some(home) => {
                     if p.entity()
                         .teleport_to_level(host, &home.dimension, home.pos, None)
@@ -768,6 +839,14 @@ fn run_player_command<'a>(
                 reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
                 return mod_api::Flow::Cancel;
             };
+            let Some(dest) = vanilla_player_position(host, p) else {
+                reply_to(
+                    host,
+                    sender_player,
+                    "§e[传送] 当前只可接受到原版世界的请求。河港请走公开入口。",
+                );
+                return mod_api::Flow::Cancel;
+            };
             let req_uuid = {
                 let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
                 s.tpa_requests.remove(&p.uuid())
@@ -780,10 +859,10 @@ fn run_player_command<'a>(
                 reply_to(host, sender_player, "§c[传送] 请求方已离线。");
                 return mod_api::Flow::Cancel;
             };
-            if let Some(dest) = p.entity().position(host) {
+            {
                 if from_player
                     .entity()
-                    .teleport_to_level(host, dim_str, dest, None)
+                    .teleport_to_level(host, &dest.dimension, dest.pos, None)
                 {
                     let _ = from_player.tell(
                         host,
@@ -793,8 +872,6 @@ fn run_player_command<'a>(
                 } else {
                     "§c[传送] 传送执行失败。".to_string()
                 }
-            } else {
-                "§c[传送] 无法获取目标位置。".to_string()
             }
         }
         "tpdeny" => {
