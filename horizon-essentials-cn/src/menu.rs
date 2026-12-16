@@ -483,7 +483,7 @@ fn image_stack(
     stack
         .apply_components(&Compound::from([(
             "minecraft:item_model".into(),
-            Tag::String(format!("horizon_menu:tile/{tile}").into()),
+            Tag::String(format!("horizon_menu:tile/{tile}").as_str().into()),
         )]))
         .ok()?;
     stack
