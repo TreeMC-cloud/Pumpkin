@@ -438,12 +438,30 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             });
             let mut dialog = form(&config.title, &config.description, &[], actions);
             if art_ready {
+                let mut layers = vec![
+                    Tag::compound([("text", s("\u{e000}")), ("font", s("horizon_menu:art"))]),
+                    Tag::compound([("text", s("\u{e001}")), ("font", s("horizon_menu:space"))]),
+                ];
+                for (label, line) in &config.buttons {
+                    layers.push(Tag::compound([
+                        ("text", s(&format!("  {label}  \n"))),
+                        ("color", s("white")),
+                        ("bold", Tag::Byte(1)),
+                        (
+                            "click_event",
+                            Tag::compound([("action", s("run_command")), ("command", s(line))]),
+                        ),
+                    ]));
+                }
+                for _ in config.buttons.len()..6 {
+                    layers.push(s("\n"));
+                }
                 let banner = Tag::compound([
                     ("type", s("minecraft:plain_message")),
                     ("width", Tag::Int(280)),
                     (
                         "contents",
-                        Tag::compound([("text", s("\u{e000}")), ("font", s("horizon_menu:art"))]),
+                        Tag::compound([("text", s("")), ("extra", Tag::List(layers))]),
                     ),
                 ]);
                 let body_key = "body".into();

@@ -4,7 +4,7 @@
       "type": "bitmap",
       "file": "horizon_menu:font/travellers_banner.png",
       "height": 56,
-      "ascent": 51,
+      "ascent": 7,
       "chars": ["\ue000"]
     }
   ]
