@@ -7,6 +7,7 @@ static CLOCK_ITEM: OnceLock<mod_api::ItemKey> = OnceLock::new();
 
 pub(crate) fn register_clock(registrar: &mut dyn mod_api::Registrar) {
     let _ = CLOCK_ITEM.set(registrar.item_key("minecraft:clock"));
+    let _ = ICON_KEYS.set(Icon::ITEMS.map(|id| registrar.item_key(id)));
 }
 
 pub(crate) fn is_clock(stack: &mod_api::ItemStack) -> bool {
@@ -227,56 +228,8 @@ pub(crate) fn reload(host: &mut dyn ServerHost, encoded: &str) -> Result<(), Str
     Ok(())
 }
 
-fn styled(value: &str, color: &str, bold: bool) -> Tag {
-    Tag::compound([
-        ("text", s(value)),
-        ("color", s(color)),
-        ("bold", Tag::Byte(i8::from(bold))),
-    ])
-}
-
-fn s(value: &str) -> Tag {
-    Tag::String(value.into())
-}
-
-fn button(label: &str, kind: &str, field: &str, value: &str) -> Tag {
-    button_with_label(styled(label, "aqua", true), kind, field, value)
-}
-
-fn button_with_label(label: Tag, kind: &str, field: &str, value: &str) -> Tag {
-    Tag::compound([
-        ("label", label),
-        ("width", Tag::Int(280)),
-        (
-            "action",
-            Tag::compound([("type", s(kind)), (field, s(value))]),
-        ),
-    ])
-}
-
-fn player_button(name: &str) -> Tag {
-    let head = Tag::compound([
-        ("type", s("object")),
-        ("object", s("player")),
-        ("player", Tag::compound([("name", s(name))])),
-    ]);
-    let label = Tag::compound([
-        ("text", s("")),
-        (
-            "extra",
-            Tag::List(vec![head, styled(&format!("  {name}"), "aqua", true)]),
-        ),
-    ]);
-    button_with_label(
-        label,
-        "minecraft:run_command",
-        "command",
-        &format!("/tpa {name}"),
-    )
-}
-
-fn player_list(host: &dyn ServerHost, viewer: PlayerRef, requested: usize) -> Compound {
-    const PAGE_SIZE: usize = 5;
+fn player_list(host: &dyn ServerHost, viewer: PlayerRef, requested: usize) -> Page {
+    const PAGE_SIZE: usize = 14;
     let mut names: Vec<_> = host
         .players()
         .server_players()
@@ -299,7 +252,7 @@ fn player_list(host: &dyn ServerHost, viewer: PlayerRef, requested: usize) -> Co
         .iter()
         .skip((current - 1) * PAGE_SIZE)
         .take(PAGE_SIZE)
-        .map(|name| player_button(name))
+        .map(|name| Button::new(name, &format!("/tpa {name}"), Icon::Player))
         .collect();
     if current > 1 {
         actions.push(command(
@@ -323,247 +276,333 @@ fn player_list(host: &dyn ServerHost, viewer: PlayerRef, requested: usize) -> Co
             names.len()
         )
     };
-    form("选择在线玩家", &description, &[], actions)
+    form("选择在线玩家", &description, actions)
 }
 
-fn command(label: &str, line: &str) -> Tag {
-    button(label, "minecraft:run_command", "command", line)
+#[derive(Clone, Copy)]
+enum Icon {
+    Quest,
+    Travel,
+    Shop,
+    Team,
+    Guild,
+    Player,
+    Rank,
+    Settings,
+    Spawn,
+    Home,
+    Money,
+    Clock,
+    Admin,
+    Back,
+    Close,
+    Action,
 }
 
-fn submit(label: &str, template: &str) -> Tag {
-    button(label, "minecraft:dynamic/run_command", "template", template)
+impl Icon {
+    const ITEMS: [&'static str; 16] = [
+        "minecraft:book",
+        "minecraft:ender_pearl",
+        "minecraft:emerald",
+        "minecraft:shield",
+        "minecraft:white_banner",
+        "minecraft:player_head",
+        "minecraft:golden_helmet",
+        "minecraft:comparator",
+        "minecraft:compass",
+        "minecraft:red_bed",
+        "minecraft:gold_ingot",
+        "minecraft:clock",
+        "minecraft:command_block",
+        "minecraft:arrow",
+        "minecraft:barrier",
+        "minecraft:paper",
+    ];
 }
 
-fn input(key: &str, label: &str, max_length: i32) -> Tag {
-    Tag::compound([
-        ("type", s("minecraft:text")),
-        ("key", s(key)),
-        ("label", s(label)),
-        ("width", Tag::Int(280)),
-        ("max_length", Tag::Int(max_length)),
-    ])
+static ICON_KEYS: OnceLock<[mod_api::ItemKey; Icon::ITEMS.len()]> = OnceLock::new();
+
+#[derive(Clone)]
+enum Action {
+    Run(String),
+    Prompt(String),
+    Unavailable,
+    Close,
 }
 
-fn form(
-    title: &str,
-    description: &str,
-    fields: &[(&str, &str, i32)],
-    actions: Vec<Tag>,
-) -> Compound {
-    let mut dialog = Compound::from([
-        ("type".into(), s("minecraft:multi_action")),
-        ("title".into(), styled(title, "gold", true)),
-        ("columns".into(), Tag::Int(1)),
-        ("can_close_with_escape".into(), Tag::Byte(1)),
-        ("pause".into(), Tag::Byte(0)),
-        ("after_action".into(), s("close")),
-        (
-            "exit_action".into(),
-            Tag::compound([
-                ("label", styled("关闭菜单", "gray", false)),
-                ("width", Tag::Int(280)),
-            ]),
-        ),
-        (
-            "body".into(),
-            Tag::compound([
-                ("type", s("minecraft:plain_message")),
-                ("contents", styled(description, "gray", false)),
-                ("width", Tag::Int(280)),
-            ]),
-        ),
-        ("actions".into(), Tag::List(actions)),
-    ]);
-    if !fields.is_empty() {
-        dialog.insert(
-            "inputs".into(),
-            Tag::List(
-                fields
-                    .iter()
-                    .map(|&(key, label, len)| input(key, label, len))
-                    .collect(),
-            ),
-        );
+struct Button {
+    label: String,
+    icon: Icon,
+    action: Action,
+}
+
+impl Button {
+    fn new(label: &str, line: &str, icon: Icon) -> Self {
+        Self {
+            label: label.to_owned(),
+            icon,
+            action: Action::Run(line.to_owned()),
+        }
     }
-    dialog
+
+    fn unavailable(label: &str, icon: Icon) -> Self {
+        Self {
+            label: label.to_owned(),
+            icon,
+            action: Action::Unavailable,
+        }
+    }
 }
 
-fn page(title: &str, description: &str, mut actions: Vec<Tag>) -> Compound {
+struct Page {
+    title: String,
+    description: String,
+    buttons: Vec<Button>,
+    main: bool,
+}
+
+struct OpenMenu {
+    window: i32,
+    actions: Vec<Option<Action>>,
+}
+
+static OPEN_MENUS: Mutex<Option<HashMap<u128, OpenMenu>>> = Mutex::new(None);
+
+fn command(label: &str, line: &str) -> Button {
+    let icon = if label.starts_with("返回") || label.ends_with("一页") {
+        Icon::Back
+    } else {
+        Icon::Action
+    };
+    Button::new(label, line, icon)
+}
+
+fn submit(label: &str, usage: &str) -> Button {
+    Button {
+        label: label.to_owned(),
+        icon: Icon::Action,
+        action: Action::Prompt(usage.to_owned()),
+    }
+}
+
+fn form(title: &str, description: &str, buttons: Vec<Button>) -> Page {
+    Page {
+        title: title.to_owned(),
+        description: description.to_owned(),
+        buttons,
+        main: false,
+    }
+}
+
+fn page(title: &str, description: &str, mut actions: Vec<Button>) -> Page {
     actions.push(command("返回主菜单", "/menu"));
-    form(title, description, &[], actions)
+    form(title, description, actions)
 }
 
-fn entry(
-    title: &str,
-    description: &str,
-    fields: &[(&str, &str, i32)],
-    action: Tag,
-    back: &str,
-) -> Compound {
+fn entry(title: &str, description: &str, action: Button, back: &str) -> Page {
     form(
         title,
         description,
-        fields,
         vec![action, command("返回上一级", back)],
     )
 }
 
-fn illustrated_menu(page_number: usize, actions: Vec<Tag>) -> Compound {
-    let cards = [
-        (
-            "horizon_menu:buttons_large",
-            "\u{e100}",
-            "/menu unavailable_tasks",
-            70,
-        ),
-        (
-            "horizon_menu:buttons_large",
-            "\u{e101}",
-            "/menu teleport",
-            70,
-        ),
-        (
-            "horizon_menu:buttons_large",
-            "\u{e102}",
-            "/menu unavailable_shop",
-            70,
-        ),
-        (
-            "horizon_menu:buttons_medium",
-            "\u{e103}",
-            "/menu unavailable_team",
-            48,
-        ),
-        (
-            "horizon_menu:buttons_medium",
-            "\u{e104}",
-            "/menu unavailable_guild",
-            48,
-        ),
-        (
-            "horizon_menu:buttons_medium",
-            "\u{e105}",
-            "/menu unavailable_friends",
-            48,
-        ),
-        (
-            "horizon_menu:buttons_small",
-            "\u{e106}",
-            "/menu unavailable_ranking",
-            32,
-        ),
-        ("horizon_menu:buttons_small", "\u{e107}", "/menu info", 32),
+fn main_page(admin: bool) -> Page {
+    let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+    let defaults = parse_config(DEFAULT_CONFIG).expect("embedded menu config is valid");
+    let config = config.as_ref().unwrap_or(&defaults);
+    let configured = |route, icon| {
+        config
+            .buttons
+            .iter()
+            .find(|(_, line)| *line == route)
+            .map(|(label, line)| Button::new(label, line, icon))
+    };
+    let mut buttons = vec![
+        Button::unavailable("任务", Icon::Quest),
+        configured("/menu teleport", Icon::Travel)
+            .unwrap_or_else(|| Button::unavailable("玩家传送", Icon::Travel)),
+        Button::unavailable("商店", Icon::Shop),
+        Button::unavailable("组队", Icon::Team),
+        Button::unavailable("公会", Icon::Guild),
+        Button::unavailable("好友", Icon::Player),
+        Button::unavailable("排行", Icon::Rank),
+        configured("/menu info", Icon::Settings)
+            .unwrap_or_else(|| Button::unavailable("服务器与设置", Icon::Settings)),
     ];
-    let page_number = page_number.clamp(1, 4);
-    let mut body = Vec::new();
-    for (font, glyph, line, height) in &cards[(page_number - 1) * 2..page_number * 2] {
-        let rows = ((*height + 8) / 9) as usize;
-        body.push(Tag::compound([
-            ("type", s("minecraft:plain_message")),
-            ("width", Tag::Int(280)),
-            (
-                "contents",
-                Tag::compound([
-                    ("text", s(&format!("{glyph}{}", "\n".repeat(rows)))),
-                    ("font", s(font)),
-                    (
-                        "click_event",
-                        Tag::compound([("action", s("run_command")), ("command", s(line))]),
-                    ),
-                ]),
-            ),
-        ]));
+    for (label, line) in &config.buttons {
+        let icon = match *line {
+            "/spawn" => Icon::Spawn,
+            "/menu homes" => Icon::Home,
+            "/menu economy" => Icon::Money,
+            _ => continue,
+        };
+        buttons.push(Button::new(label, line, icon));
     }
-    let mut navigation = actions;
-    if page_number > 1 {
-        navigation.push(command(
-            "上一页",
-            &format!("/menu cards_{}", page_number - 1),
-        ));
+    buttons.push(Button::new("领取旅行时钟", "/menu clock", Icon::Clock));
+    if admin {
+        buttons.push(Button::new("管理工具", "/menu admin", Icon::Admin));
     }
-    if page_number < 4 {
-        navigation.push(command(
-            "下一页",
-            &format!("/menu cards_{}", page_number + 1),
-        ));
+    Page {
+        title: config.title.clone(),
+        description: config.description.clone(),
+        buttons,
+        main: true,
     }
-    let mut dialog = form(
-        "Horizon · 旅行者手册",
-        &format!("图形菜单 · 第 {page_number}/4 页"),
-        &[],
-        navigation,
-    );
-    let body_key = "body".into();
-    let description = dialog.remove(&body_key).expect("menu has body");
-    body.insert(0, description);
-    dialog.insert(body_key, Tag::List(body));
-    dialog
+}
+
+fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
+    const MAIN_SLOTS: [usize; 8] = [1, 3, 5, 7, 10, 12, 14, 16];
+    let rows: u8 = if page.main || page.buttons.len() > 8 {
+        3
+    } else {
+        2
+    };
+    let size = usize::from(rows) * 9;
+    let mut stacks = vec![None; size];
+    let mut actions = vec![None; size];
+    let keys = ICON_KEYS.get().expect("menu icons registered");
+    let close = Button {
+        label: "关闭菜单".to_owned(),
+        icon: Icon::Close,
+        action: Action::Close,
+    };
+    let positions: Vec<_> = if page.main {
+        MAIN_SLOTS
+            .into_iter()
+            .chain(18..size - 1)
+            .take(page.buttons.len())
+            .collect()
+    } else {
+        (0..size - 1).take(page.buttons.len()).collect()
+    };
+    for (slot, button) in positions
+        .into_iter()
+        .zip(page.buttons.drain(..))
+        .chain([(size - 1, close)])
+    {
+        let Some(mut stack) = mod_api::ItemStack::new(keys[button.icon as usize], 1) else {
+            continue;
+        };
+        let hint = match &button.action {
+            Action::Unavailable => "尚未开放",
+            Action::Prompt(_) => "点击查看聊天输入格式",
+            Action::Close => "关闭旅行者手册",
+            Action::Run(_) if page.main => &page.description,
+            Action::Run(_) => "点击选择",
+        };
+        let mut lore = vec![Text::literal(hint)];
+        if !page.main && !page.description.is_empty() {
+            lore.push(Text::literal(&page.description));
+        }
+        if stack
+            .set_display(host, Some(&Text::literal(&button.label)), &lore)
+            .is_ok()
+        {
+            if matches!(button.icon, Icon::Player)
+                && matches!(&button.action, Action::Run(line) if line.starts_with("/tpa "))
+            {
+                let profile = Compound::from([(
+                    "minecraft:profile".into(),
+                    Tag::compound([("name", Tag::String(button.label.as_str().into()))]),
+                )]);
+                let _ = stack.apply_components(&profile);
+            }
+            stacks[slot] = Some(stack);
+            actions[slot] = Some(button.action);
+        }
+    }
+    let uuid = player.uuid();
+    match host.open_menu(
+        uuid,
+        rows,
+        Text::literal(&page.title),
+        stacks,
+        mod_api::MenuReplace::InPlace,
+    ) {
+        Ok(Some(window)) => {
+            OPEN_MENUS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(uuid, OpenMenu { window, actions });
+        }
+        _ => {
+            let _ = player.tell(
+                host,
+                Text::literal("菜单暂时打不开。输入 /help_cn 查看基础指令。"),
+            );
+        }
+    }
+}
+
+pub(crate) fn forget_menu(uuid: u128, window: Option<i32>) {
+    let mut open = OPEN_MENUS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(open) = open.as_mut() {
+        if open
+            .get(&uuid)
+            .is_some_and(|menu| window.is_none_or(|id| menu.window == id))
+        {
+            open.remove(&uuid);
+        }
+    }
+}
+
+pub(crate) fn click(host: &mut dyn ServerHost, event: &mod_api::MenuClickedEvent) {
+    if event.mode != 0 || !(0..=1).contains(&event.button) {
+        return;
+    }
+    let Ok(slot) = usize::try_from(event.slot) else {
+        return;
+    };
+    let action = OPEN_MENUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|menus| menus.get(&event.uuid))
+        .filter(|menu| menu.window == event.window)
+        .and_then(|menu| menu.actions.get(slot))
+        .cloned()
+        .flatten();
+    let Some(action) = action else { return };
+    let Some(player) = host
+        .players()
+        .server_players()
+        .into_iter()
+        .find(|p| p.uuid() == event.uuid)
+    else {
+        return;
+    };
+    match action {
+        Action::Run(line) if line == "/menu" => open(host, player, "main"),
+        Action::Run(line) if line.starts_with("/menu ") && line != "/menu clock" => {
+            open(host, player, &line[6..])
+        }
+        Action::Run(line) => {
+            host.close_menu(event.uuid);
+            if line == "/menu clock" {
+                give_clock(host, player);
+            } else {
+                crate::run_menu_command(host, player, &line);
+            }
+        }
+        Action::Prompt(usage) => {
+            host.close_menu(event.uuid);
+            let _ = player.tell(host, Text::literal(format!("请在聊天栏输入 {usage}")));
+        }
+        Action::Unavailable => {
+            let _ = player.tell(host, Text::literal("这个功能尚未开放。"));
+        }
+        Action::Close => host.close_menu(event.uuid),
+    }
 }
 
 pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
     let admin = player
         .permission_level(host)
         .is_some_and(|level| level >= 2);
-    let target = ("target", "在线玩家名称", 16);
-    let amount = ("amount", "金额（整数）", 10);
-    let name = ("name", "家的名称（一个词）", 32);
-    let dialog = match key {
-        "main" => {
-            let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
-            let defaults = parse_config(DEFAULT_CONFIG).expect("embedded menu config is valid");
-            let config = config.as_ref().unwrap_or(&defaults);
-            let mut actions: Vec<_> = config
-                .buttons
-                .iter()
-                .map(|(label, line)| command(label, line))
-                .collect();
-            actions.push(command("领取旅行时钟", "/menu clock"));
-            if admin {
-                actions.push(command("管理工具", "/menu admin"));
-            }
-            let art_ready = config.pack.as_ref().is_some_and(|pack| {
-                loaded_packs()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&player.uuid())
-                    == Some(&pack.id)
-            });
-            let mut dialog = form(&config.title, &config.description, &[], actions);
-            if art_ready {
-                if let Some(Tag::List(actions)) = dialog.remove(&"actions".into()) {
-                    dialog = illustrated_menu(1, actions);
-                }
-            }
-            dialog
-        }
-        key if key.starts_with("cards_") => {
-            let pack_ready = {
-                let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
-                config
-                    .as_ref()
-                    .and_then(|config| config.pack.as_ref())
-                    .is_some_and(|pack| {
-                        loaded_packs()
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .get(&player.uuid())
-                            == Some(&pack.id)
-                    })
-            };
-            if !pack_ready {
-                let _ = player.tell(
-                    host,
-                    Text::literal("请先加载菜单资源包。输入 /menu 使用普通菜单。"),
-                );
-                return;
-            }
-            let page = key["cards_".len()..].parse().unwrap_or(1);
-            illustrated_menu(page, vec![command("返回主菜单", "/menu")])
-        }
-        key if key.starts_with("unavailable_") => {
-            let _ = player.tell(host, Text::literal("这个功能尚未开放。"));
-            return;
-        }
+    let page = match key {
+        "main" => main_page(admin),
         "homes" => page(
             "我的家",
             "默认家与命名家可以分别保存。",
@@ -578,22 +617,19 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
         "home_go" => entry(
             "前往命名家",
             "请输入之前保存的名字。",
-            &[name],
-            submit("确认传送", "/home $(name)"),
+            submit("确认传送", "/home <家名>"),
             "/menu homes",
         ),
         "home_set" => entry(
             "设置命名家",
             "将当前位置保存为这个名字。",
-            &[name],
-            submit("确认保存", "/sethome $(name)"),
+            submit("确认保存", "/sethome <家名>"),
             "/menu homes",
         ),
         "home_remove" => entry(
             "删除一个家",
             "删除后无法恢复。默认家的名字是 default。",
-            &[name],
-            submit("确认删除", "/delhome $(name)"),
+            submit("确认删除", "/delhome <家名>"),
             "/menu homes",
         ),
         "teleport" => page(
@@ -611,8 +647,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
         "tpa" => entry(
             "发起传送请求",
             "输入想前往的在线玩家。",
-            &[target],
-            submit("发送请求", "/tpa $(target)"),
+            submit("发送请求", "/tpa <玩家>"),
             "/menu teleport",
         ),
         "economy" => page(
@@ -626,8 +661,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
         "pay" => entry(
             "向玩家转账",
             "确认玩家和金额后再提交。",
-            &[target, amount],
-            submit("确认转账", "/pay $(target) $(amount)"),
+            submit("确认转账", "/pay <玩家> <金额>"),
             "/menu economy",
         ),
         "info" => page(
@@ -657,29 +691,25 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
         "spawn_set" if admin => entry(
             "设置主城",
             "主城会改为你当前站立的位置。",
-            &[],
             command("确认设置主城", "/setspawn"),
             "/menu admin",
         ),
         "eco_give" if admin => entry(
             "增加玩家金币",
             "输入在线玩家与金额。",
-            &[target, amount],
-            submit("确认增加", "/eco give $(target) $(amount)"),
+            submit("确认增加", "/eco give <玩家> <金额>"),
             "/menu admin",
         ),
         "eco_take" if admin => entry(
             "扣减玩家金币",
             "输入在线玩家与金额。",
-            &[target, amount],
-            submit("确认扣减", "/eco take $(target) $(amount)"),
+            submit("确认扣减", "/eco take <玩家> <金额>"),
             "/menu admin",
         ),
         "eco_set" if admin => entry(
             "设定玩家余额",
             "此操作会替换该玩家的当前余额。",
-            &[target, amount],
-            submit("确认设定", "/eco set $(target) $(amount)"),
+            submit("确认设定", "/eco set <玩家> <金额>"),
             "/menu admin",
         ),
         _ => {
@@ -691,10 +721,5 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
         }
     };
 
-    if !player.show_dialog(host, &dialog) {
-        let _ = player.tell(
-            host,
-            Text::literal("菜单暂时打不开。输入 /help_cn 仍可使用基础指令。"),
-        );
-    }
+    show(host, player, page);
 }
