@@ -167,6 +167,7 @@ impl Hooks for Mod {
         _: &mut dyn mod_api::ServerHost,
         event: &mut mod_api::PlayerLoggedOutEvent<'_>,
     ) {
+        chat_packets::forget(event.player);
         menu::forget_menu(event.player, None);
         menu::forget_pack(event.player);
     }
@@ -191,12 +192,21 @@ impl Hooks for Mod {
         menu::pack_status(event.player, event.pack, event.status);
     }
 
-    fn server_packet(
+    fn server_chat(
         &self,
         host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::ServerChatEvent<'_>,
+    ) -> mod_api::Flow {
+        chat_packets::remember(host, event);
+        mod_api::Flow::Continue
+    }
+
+    fn server_packet(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
         event: &mut mod_api::ServerPacketEvent<'_>,
     ) -> mod_api::Flow {
-        chat_packets::decorate(host, event);
+        chat_packets::decorate(event);
         mod_api::Flow::Continue
     }
 

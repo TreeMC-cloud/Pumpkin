@@ -1,4 +1,8 @@
-use mod_api::{NETWORK_NBT_QUOTA, ServerHost, ServerPacketEvent, Tag, Text};
+use mod_api::{NETWORK_NBT_QUOTA, ServerChatEvent, ServerHost, ServerPacketEvent, Tag, Text};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+static SENDERS: Mutex<Option<HashMap<u128, Tag>>> = Mutex::new(None);
 
 const PLAYER_CHAT: i32 = 66;
 
@@ -74,25 +78,23 @@ fn colored(label: String, color: &str) -> Text {
     text
 }
 
-pub(crate) fn decorate(host: &dyn ServerHost, event: &mut ServerPacketEvent<'_>) {
-    if event.packet_id != PLAYER_CHAT || host.game_protocol_version() != 777 {
-        return;
+pub(crate) fn forget(uuid: u128) {
+    if let Some(names) = SENDERS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_mut()
+    {
+        names.remove(&uuid);
     }
-    let Some((sender, start, end, original_name)) = sender_component(event.body) else {
-        return;
-    };
-    let Some(player) = host.player(sender) else {
-        return;
-    };
-    let Some(username) = player.name(host) else {
-        return;
-    };
-    let Ok(Some(mut name)) = host.text_from_nbt(&original_name) else {
-        return;
-    };
-    let style = crate::chat_style::get(&username);
-    crate::chat_style::apply_name(&style, &mut name);
+}
 
+pub(crate) fn remember(host: &dyn ServerHost, event: &ServerChatEvent<'_>) {
+    let Some(player) = host.player(event.player) else {
+        return;
+    };
+    let style = crate::chat_style::get(event.username);
+    let mut name = Text::literal(event.username);
+    crate::chat_style::apply_name(&style, &mut name);
     let (symbol, world, color) = match crate::player_dimension(host, player) {
         mod_api::DimensionKey::OVERWORLD => ("⛰", "主世界", "#79C88A"),
         mod_api::DimensionKey::NETHER => ("♨", "下界", "#EB876F"),
@@ -108,6 +110,39 @@ pub(crate) fn decorate(host: &dyn ServerHost, event: &mut ServerPacketEvent<'_>)
     let Ok(tag) = host.text_to_nbt(&prefix.append(name)) else {
         return;
     };
+    SENDERS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(event.player, tag);
+}
+
+pub(crate) fn decorate(event: &mut ServerPacketEvent<'_>) {
+    if event.packet_id != PLAYER_CHAT {
+        return;
+    }
+    let Some((sender, start, end, original_name)) = sender_component(event.body) else {
+        return;
+    };
+    let Some(mut tag) = SENDERS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+        .and_then(|names| names.get(&sender))
+        .cloned()
+    else {
+        return;
+    };
+    if let (Tag::Compound(overlay), Tag::Compound(original)) = (&mut tag, original_name) {
+        for (key, value) in original {
+            if matches!(
+                &*key.to_string_lossy(),
+                "click_event" | "hover_event" | "insertion"
+            ) {
+                overlay.insert(key, value);
+            }
+        }
+    }
     let Ok(bytes) = tag.to_network_bytes() else {
         return;
     };
