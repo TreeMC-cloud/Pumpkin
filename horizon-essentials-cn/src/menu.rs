@@ -1,3 +1,4 @@
+use crate::chat_style::{self, Edit};
 use mod_api::{Compound, PlayerRef, ServerHost, Tag, Text};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -55,7 +56,6 @@ pub(crate) fn give_clock(host: &mut dyn ServerHost, player: PlayerRef) {
 
 const DEFAULT_CONFIG: &str = include_str!("../menu.conf");
 static CONFIG: Mutex<Option<MenuConfig>> = Mutex::new(None);
-static LOADED_PACKS: OnceLock<Mutex<HashMap<u128, u128>>> = OnceLock::new();
 const LINKS: &[(&str, &str)] = &[
     ("spawn", "/spawn"),
     ("homes", "/menu homes"),
@@ -69,18 +69,12 @@ struct MenuConfig {
     description: String,
     buttons: Vec<(String, &'static str)>,
     pack: Option<mod_api::ResourcePackOffer>,
-    chat_title: String,
-    chat_staff_title: String,
-    chat_player_titles: HashMap<String, String>,
 }
 
 fn parse_config(input: &str) -> Result<MenuConfig, usize> {
     let mut title = None;
     let mut description = None;
     let mut buttons = Vec::new();
-    let mut chat_title = None;
-    let mut chat_staff_title = None;
-    let mut chat_player_titles = HashMap::new();
     let mut pack_url = None;
     let mut pack_sha1 = None;
     for (index, line) in input.lines().enumerate() {
@@ -117,24 +111,6 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
         match key.trim() {
             "title" if title.is_none() => title = Some(value.to_owned()),
             "description" if description.is_none() => description = Some(value.to_owned()),
-            "chat_title" if chat_title.is_none() => chat_title = Some(value.to_owned()),
-            "chat_staff_title" if chat_staff_title.is_none() => {
-                chat_staff_title = Some(value.to_owned())
-            }
-            key if key.starts_with("chat_title.") => {
-                let username = &key["chat_title.".len()..];
-                if username.is_empty()
-                    || username.len() > 16
-                    || !username
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    || chat_player_titles
-                        .insert(username.to_ascii_lowercase(), value.to_owned())
-                        .is_some()
-                {
-                    return Err(error);
-                }
-            }
             key => {
                 let (_, command) = LINKS.iter().find(|(id, _)| *id == key).ok_or(error)?;
                 if buttons.iter().any(|(_, existing)| existing == command) {
@@ -165,44 +141,7 @@ fn parse_config(input: &str) -> Result<MenuConfig, usize> {
         description: description.ok_or(0usize)?,
         buttons,
         pack,
-        chat_title: chat_title.unwrap_or_else(|| "旅人".to_owned()),
-        chat_staff_title: chat_staff_title.unwrap_or_else(|| "管理员".to_owned()),
-        chat_player_titles,
     })
-}
-
-fn loaded_packs() -> &'static Mutex<HashMap<u128, u128>> {
-    LOADED_PACKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-pub(crate) fn forget_pack(player: u128) {
-    loaded_packs()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&player);
-}
-
-pub(crate) fn pack_status(player: u128, pack: u128, status: i32) {
-    let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
-    if config
-        .as_ref()
-        .and_then(|config| config.pack.as_ref())
-        .map(|offer| offer.id)
-        != Some(pack)
-    {
-        return;
-    }
-    if status == 0 {
-        loaded_packs()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(player, pack);
-    } else if matches!(status, 1 | 2 | 5 | 6 | 7) {
-        let mut loaded = loaded_packs().lock().unwrap_or_else(|e| e.into_inner());
-        if loaded.get(&player) == Some(&pack) {
-            loaded.remove(&player);
-        }
-    }
 }
 
 pub(crate) fn offer_pack(host: &mut dyn ServerHost, uuid: u128) {
@@ -267,26 +206,7 @@ pub(crate) fn prefix_chat(host: &dyn ServerHost, event: &mut mod_api::ServerChat
         mod_api::DimensionKey::END => ("☄", "末地", "#BEA3EC"),
         _ => ("◇", "其他世界", "gray"),
     };
-    let staff = player
-        .permission_level(host)
-        .is_some_and(|level| level >= 2);
-    let title = {
-        let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
-        config
-            .as_ref()
-            .map(|config| {
-                config
-                    .chat_player_titles
-                    .get(&event.username.to_ascii_lowercase())
-                    .unwrap_or(if staff {
-                        &config.chat_staff_title
-                    } else {
-                        &config.chat_title
-                    })
-                    .clone()
-            })
-            .unwrap_or_else(|| if staff { "管理员" } else { "旅人" }.to_owned())
-    };
+    let title = chat_style::get(event.username).title;
 
     let styled = |label, color: &str| {
         let mut text = Text::literal(label);
@@ -294,13 +214,12 @@ pub(crate) fn prefix_chat(host: &dyn ServerHost, event: &mut mod_api::ServerChat
         text
     };
     // Use standard glyphs so clients that skip the optional pack still get readable chat.
-    *event.message = styled(format!("{symbol} "), "white")
-        .append(styled(format!("[{world}] "), color))
-        .append(styled(
-            format!("[{title}] "),
-            if staff { "gold" } else { "yellow" },
-        ))
-        .append(std::mem::take(event.message));
+    let mut prefix =
+        styled(format!("{symbol} "), "white").append(styled(format!("[{world}] "), color));
+    if !title.is_empty() {
+        prefix = prefix.append(styled(format!("[{title}] "), "gold"));
+    }
+    *event.message = prefix.append(std::mem::take(event.message));
 }
 
 fn player_list(host: &dyn ServerHost, viewer: PlayerRef, requested: usize) -> Page {
@@ -402,6 +321,7 @@ enum Action {
     Run(String),
     Prompt(String),
     Unavailable,
+    EditStyle { name: String, edit: Edit },
     Close,
 }
 
@@ -432,7 +352,7 @@ impl Button {
 struct Page {
     title: String,
     description: String,
-    buttons: Vec<Button>,
+    buttons: Vec<Option<Button>>,
     main: bool,
 }
 
@@ -464,7 +384,7 @@ fn form(title: &str, description: &str, buttons: Vec<Button>) -> Page {
     Page {
         title: title.to_owned(),
         description: description.to_owned(),
-        buttons,
+        buttons: buttons.into_iter().map(Some).collect(),
         main: false,
     }
 }
@@ -494,16 +414,14 @@ fn main_page(admin: bool) -> Page {
             .map(|(label, line)| Button::new(label, line, icon))
     };
     let mut buttons = vec![
-        Button::unavailable("任务", Icon::Quest),
-        configured("/menu teleport", Icon::Travel)
-            .unwrap_or_else(|| Button::unavailable("玩家传送", Icon::Travel)),
-        Button::unavailable("商店", Icon::Shop),
-        Button::unavailable("组队", Icon::Team),
-        Button::unavailable("公会", Icon::Guild),
-        Button::unavailable("好友", Icon::Player),
-        Button::unavailable("排行", Icon::Rank),
-        configured("/menu info", Icon::Settings)
-            .unwrap_or_else(|| Button::unavailable("服务器与设置", Icon::Settings)),
+        Some(Button::unavailable("任务", Icon::Quest)),
+        configured("/menu teleport", Icon::Travel),
+        Some(Button::unavailable("商店", Icon::Shop)),
+        Some(Button::unavailable("组队", Icon::Team)),
+        Some(Button::unavailable("公会", Icon::Guild)),
+        Some(Button::unavailable("好友", Icon::Player)),
+        Some(Button::unavailable("排行", Icon::Rank)),
+        configured("/menu info", Icon::Settings),
     ];
     for (label, line) in &config.buttons {
         let icon = match *line {
@@ -512,11 +430,15 @@ fn main_page(admin: bool) -> Page {
             "/menu economy" => Icon::Money,
             _ => continue,
         };
-        buttons.push(Button::new(label, line, icon));
+        buttons.push(Some(Button::new(label, line, icon)));
     }
-    buttons.push(Button::new("领取旅行时钟", "/menu clock", Icon::Clock));
+    buttons.push(Some(Button::new(
+        "领取旅行时钟",
+        "/menu clock",
+        Icon::Clock,
+    )));
     if admin {
-        buttons.push(Button::new("管理工具", "/menu admin", Icon::Admin));
+        buttons.push(Some(Button::new("管理工具", "/menu admin", Icon::Admin)));
     }
     Page {
         title: config.title.clone(),
@@ -554,6 +476,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
     for (slot, button) in positions
         .into_iter()
         .zip(page.buttons.drain(..))
+        .filter_map(|(slot, button)| button.map(|button| (slot, button)))
         .chain([(size - 1, close)])
     {
         let Some(mut stack) = mod_api::ItemStack::new(keys[button.icon as usize], 1) else {
@@ -561,6 +484,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
         };
         let hint = match &button.action {
             Action::Unavailable => "尚未开放",
+            Action::EditStyle { .. } => "点击保存并立即应用",
             Action::Prompt(_) => "点击查看聊天输入格式",
             Action::Close => "关闭旅行者手册",
             Action::Run(_) if page.main => &page.description,
@@ -570,12 +494,17 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
         if !page.main && !page.description.is_empty() {
             lore.push(Text::literal(&page.description));
         }
-        if stack
-            .set_display(host, Some(&Text::literal(&button.label)), &lore)
-            .is_ok()
+        let mut label = Text::literal(&button.label);
+        if let Action::EditStyle {
+            edit: Edit::Color(Some(color)),
+            ..
+        } = &button.action
         {
+            label.style.color = Some(format!("#{:06x}", color.0));
+        }
+        if stack.set_display(host, Some(&label), &lore).is_ok() {
             if matches!(button.icon, Icon::Player)
-                && matches!(&button.action, Action::Run(line) if line.starts_with("/tpa "))
+                && matches!(&button.action, Action::Run(line) if line.starts_with("/tpa ") || line.starts_with("/menu style_"))
             {
                 let profile = Compound::from([(
                     "minecraft:profile".into(),
@@ -668,8 +597,156 @@ pub(crate) fn click(host: &mut dyn ServerHost, event: &mod_api::MenuClickedEvent
         Action::Unavailable => {
             let _ = player.tell(host, Text::literal("这个功能尚未开放。"));
         }
+        Action::EditStyle { name, edit } => apply_style(host, player, &name, edit),
         Action::Close => host.close_menu(event.uuid),
     }
+}
+
+pub(crate) fn apply_style(host: &mut dyn ServerHost, admin: PlayerRef, name: &str, edit: Edit) {
+    if !admin.permission_level(host).is_some_and(|level| level >= 2) {
+        return;
+    }
+    match chat_style::update(host, name, edit) {
+        Ok(()) => open(host, admin, &format!("style_{name}")),
+        Err(error) => {
+            let _ = admin.tell(host, Text::literal(format!("玩家样式保存失败：{error}")));
+        }
+    }
+}
+
+fn style_button(label: &str, name: &str, icon: Icon, edit: Edit) -> Button {
+    Button {
+        label: label.to_owned(),
+        icon,
+        action: Action::EditStyle {
+            name: name.to_owned(),
+            edit,
+        },
+    }
+}
+
+fn style_picker(host: &dyn ServerHost, requested: usize) -> Page {
+    const PAGE_SIZE: usize = 12;
+    let mut names: Vec<_> = host
+        .players()
+        .server_players()
+        .into_iter()
+        .filter_map(|p| p.name(host))
+        .filter(|name| chat_style::valid_name(name))
+        .collect();
+    names.extend(chat_style::names());
+    names.sort_unstable_by_key(|name| name.to_ascii_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let pages = names.len().div_ceil(PAGE_SIZE).max(1);
+    let current = requested.clamp(1, pages);
+    let mut actions: Vec<_> = names
+        .iter()
+        .skip((current - 1) * PAGE_SIZE)
+        .take(PAGE_SIZE)
+        .map(|name| Button::new(name, &format!("/menu style_{name}"), Icon::Player))
+        .collect();
+    if current > 1 {
+        actions.push(command("上一页", &format!("/menu styles_{}", current - 1)));
+    }
+    if current < pages {
+        actions.push(command("下一页", &format!("/menu styles_{}", current + 1)));
+    }
+    actions.push(submit("按 ID 查找离线玩家", "/chatstyle open <玩家ID>"));
+    actions.push(command("返回管理工具", "/menu admin"));
+    form(
+        "玩家聊天样式",
+        &format!("选择玩家 · 第 {current}/{pages} 页"),
+        actions,
+    )
+}
+
+fn style_editor(name: &str) -> Page {
+    let style = chat_style::get(name);
+    let state = |on| if on { "开" } else { "关" };
+    let title = if style.title.is_empty() {
+        "无称号"
+    } else {
+        &style.title
+    };
+    let color = match style.color {
+        None => "原版".to_owned(),
+        Some(chat_style::Color(start, end)) if start == end => format!("#{start:06X}"),
+        Some(chat_style::Color(start, end)) => format!("#{start:06X} → #{end:06X}"),
+    };
+    form(
+        &format!("玩家样式 · {name}"),
+        &format!("当前称号：{title} · ID 颜色：{color}"),
+        vec![
+            style_button(
+                "称号：冒险家",
+                name,
+                Icon::Quest,
+                Edit::Title("冒险家".to_owned()),
+            ),
+            style_button(
+                "称号：建造师",
+                name,
+                Icon::Quest,
+                Edit::Title("建造师".to_owned()),
+            ),
+            style_button(
+                "称号：旅行者",
+                name,
+                Icon::Quest,
+                Edit::Title("旅行者".to_owned()),
+            ),
+            submit("输入自定义称号", &format!("/chatstyle title {name} <称号>")),
+            style_button("清除称号", name, Icon::Close, Edit::Title(String::new())),
+            Button::new(
+                "ID 颜色与渐变",
+                &format!("/menu palette_{name}"),
+                Icon::Settings,
+            ),
+            style_button(
+                &format!("ID 粗体：{}", state(style.bold)),
+                name,
+                Icon::Action,
+                Edit::ToggleBold,
+            ),
+            style_button(
+                &format!("ID 斜体：{}", state(style.italic)),
+                name,
+                Icon::Action,
+                Edit::ToggleItalic,
+            ),
+            style_button(
+                &format!("ID 下划线：{}", state(style.underline)),
+                name,
+                Icon::Action,
+                Edit::ToggleUnderline,
+            ),
+            style_button("重置全部样式", name, Icon::Close, Edit::Reset),
+            command("返回玩家列表", "/menu styles_1"),
+        ],
+    )
+}
+
+fn style_palette(name: &str) -> Page {
+    let mut actions: Vec<_> = chat_style::PALETTE
+        .iter()
+        .map(|&(label, color)| style_button(label, name, Icon::Settings, Edit::Color(Some(color))))
+        .collect();
+    actions.push(style_button(
+        "还原原版颜色",
+        name,
+        Icon::Action,
+        Edit::Color(None),
+    ));
+    actions.push(submit(
+        "自定义颜色或渐变",
+        &format!("/chatstyle color {name} <#起始色> [#结束色]"),
+    ));
+    actions.push(command("返回玩家样式", &format!("/menu style_{name}")));
+    form(
+        &format!("ID 颜色 · {name}"),
+        "渐变按玩家 ID 的字符过渡。",
+        actions,
+    )
 }
 
 pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
@@ -753,10 +830,30 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
                 ),
             ],
         ),
+        key if admin && key.starts_with("styles_") => {
+            let _ = chat_style::ensure_loaded(host);
+            style_picker(host, key["styles_".len()..].parse().unwrap_or(1))
+        }
+        key if admin
+            && key
+                .strip_prefix("style_")
+                .is_some_and(chat_style::valid_name) =>
+        {
+            let _ = chat_style::ensure_loaded(host);
+            style_editor(&key["style_".len()..])
+        }
+        key if admin
+            && key
+                .strip_prefix("palette_")
+                .is_some_and(chat_style::valid_name) =>
+        {
+            style_palette(&key["palette_".len()..])
+        }
         "admin" if admin => page(
             "管理工具",
             "此页操作需要管理员权限。",
             vec![
+                Button::new("玩家称号与 ID 样式", "/menu styles_1", Icon::Player),
                 command("将这里设为主城", "/menu spawn_set"),
                 command("增加玩家金币", "/menu eco_give"),
                 command("扣减玩家金币", "/menu eco_take"),

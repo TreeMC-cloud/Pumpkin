@@ -2,6 +2,7 @@ use mod_api::Hooks;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
+mod chat_style;
 mod menu;
 
 #[derive(Clone, Debug)]
@@ -106,6 +107,9 @@ impl Hooks for Mod {
         event.commands.extend([
             mod_api::Command::new("menu"),
             mod_api::Command::new("menupack"),
+            mod_api::Command::op("chatstyle open <player_id:word>", 2),
+            mod_api::Command::op("chatstyle title <player_id:word> <value:text>", 2),
+            mod_api::Command::op("chatstyle color <player_id:word> <value:text>", 2),
             mod_api::Command::new("menu <page:word>"),
             mod_api::Command::op("essentials_menu_reload <config:text>", 4),
             mod_api::Command::new("ping"),
@@ -162,7 +166,7 @@ impl Hooks for Mod {
         host: &mut dyn mod_api::ServerHost,
         event: &mut mod_api::PlayerLoggedInEvent<'_>,
     ) {
-        menu::forget_pack(event.player);
+        let _ = chat_style::ensure_loaded(host);
         menu::offer_pack(host, event.player);
     }
 
@@ -171,7 +175,6 @@ impl Hooks for Mod {
         _: &mut dyn mod_api::ServerHost,
         event: &mut mod_api::PlayerLoggedOutEvent<'_>,
     ) {
-        menu::forget_pack(event.player);
         menu::forget_menu(event.player, None);
     }
 
@@ -196,12 +199,14 @@ impl Hooks for Mod {
         mod_api::Flow::Continue
     }
 
-    fn resource_pack_status_v2(
+    fn player_name_format(
         &self,
-        _: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::ResourcePackStatusV2Event<'_>,
+        context: &dyn mod_api::LoopContext,
+        event: &mut mod_api::PlayerNameFormatEvent<'_>,
     ) {
-        menu::pack_status(event.player, event.pack, event.status);
+        if context.side() == mod_api::LoopSide::Server {
+            chat_style::format_name(event);
+        }
     }
 
     fn server_tick(
@@ -261,11 +266,64 @@ impl Hooks for Mod {
                 else {
                     return mod_api::Flow::Cancel;
                 };
-                let reply = match menu::reload(host, config) {
+                let reply = match chat_style::load(host).and_then(|()| menu::reload(host, config)) {
                     Ok(()) => "Essentials menu config applied".to_owned(),
                     Err(error) => format!("Essentials menu config rejected: {error}"),
                 };
                 reply_to(host, sender_player, &reply);
+                return mod_api::Flow::Cancel;
+            }
+            "chatstyle" => {
+                let Some(player) = sender_player else {
+                    return mod_api::Flow::Cancel;
+                };
+                if !player
+                    .permission_level(host)
+                    .is_some_and(|level| level >= 2)
+                {
+                    return mod_api::Flow::Cancel;
+                }
+                let Some(mod_api::CommandArgumentValue::String(name)) =
+                    event.command.argument("player_id")
+                else {
+                    return mod_api::Flow::Cancel;
+                };
+                if !chat_style::valid_name(name) {
+                    reply_to(host, sender_player, "玩家 ID 不合法。");
+                    return mod_api::Flow::Cancel;
+                }
+                let operation = event.command.literals.get(1).map(String::as_str);
+                if operation == Some("open") {
+                    menu::open(host, player, &format!("style_{name}"));
+                    return mod_api::Flow::Cancel;
+                }
+                let Some(mod_api::CommandArgumentValue::String(value)) =
+                    event.command.argument("value")
+                else {
+                    return mod_api::Flow::Cancel;
+                };
+                let edit = match operation {
+                    Some("title") => Some(chat_style::Edit::Title(value.trim().to_owned())),
+                    Some("color") => {
+                        let colors: Vec<_> = value.split_whitespace().collect();
+                        match colors.as_slice() {
+                            [color] => {
+                                chat_style::parse_color(color).map(|c| chat_style::Color(c, c))
+                            }
+                            [start, end] => chat_style::parse_color(start)
+                                .zip(chat_style::parse_color(end))
+                                .map(|(start, end)| chat_style::Color(start, end)),
+                            _ => None,
+                        }
+                        .map(|color| chat_style::Edit::Color(Some(color)))
+                    }
+                    _ => None,
+                };
+                if let Some(edit) = edit {
+                    menu::apply_style(host, player, name, edit);
+                } else {
+                    reply_to(host, sender_player, "请输入一个或两个 #RRGGBB 颜色值。");
+                }
                 return mod_api::Flow::Cancel;
             }
             "menupack" => {
