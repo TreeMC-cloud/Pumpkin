@@ -173,7 +173,10 @@ fn panel_ready(uuid: u128) -> bool {
     let Some(pack) = config.as_ref().and_then(|config| config.pack.as_ref()) else {
         return false;
     };
-    pack.url.ends_with("/horizon-traveller-panel-v3.zip")
+    pack.url
+        .rsplit('/')
+        .next()
+        .is_some_and(|file| file.starts_with("horizon-traveller-panel-") && file.ends_with(".zip"))
         && PACKS_READY
             .lock()
             .unwrap_or_else(|error| error.into_inner())
