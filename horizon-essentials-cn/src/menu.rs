@@ -208,16 +208,52 @@ mod sidebar_menu_config_tests {
 
 static PACKS_READY: Mutex<Option<HashMap<u128, u128>>> = Mutex::new(None);
 
+fn apply_pack_status(
+    ready: &mut HashMap<u128, u128>,
+    expected: Option<u128>,
+    uuid: u128,
+    reported: u128,
+    status: i32,
+) {
+    if expected != Some(reported) {
+        return;
+    }
+    if status == 0 {
+        ready.insert(uuid, reported);
+    } else if ready.get(&uuid) == Some(&reported) {
+        ready.remove(&uuid);
+    }
+}
+
 pub(crate) fn pack_status(uuid: u128, pack: u128, status: i32) {
+    // Keep the CONFIG -> PACKS_READY lock order used when rendering a menu. Holding CONFIG
+    // here prevents a config reload from advancing the pack between checking and recording it.
+    let config = CONFIG.lock().unwrap_or_else(|error| error.into_inner());
+    let expected = config
+        .as_ref()
+        .and_then(|menu| menu.pack.as_ref())
+        .map(|offer| offer.id);
     let mut ready = PACKS_READY
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let ready = ready.get_or_insert_with(HashMap::new);
-    if status == 0 {
-        ready.insert(uuid, pack);
-    } else if ready.get(&uuid) == Some(&pack) {
-        ready.remove(&uuid);
-    }
+    apply_pack_status(
+        ready.get_or_insert_with(HashMap::new),
+        expected,
+        uuid,
+        pack,
+        status,
+    );
+}
+
+fn pack_identity(offer: &mod_api::ResourcePackOffer) -> (u128, &str) {
+    (offer.id, offer.sha1.as_str())
+}
+
+fn pack_offer_changed(
+    previous: Option<&mod_api::ResourcePackOffer>,
+    next: Option<&mod_api::ResourcePackOffer>,
+) -> bool {
+    previous.map(pack_identity) != next.map(pack_identity)
 }
 
 pub(crate) fn forget_pack(uuid: u128) {
@@ -308,12 +344,18 @@ pub(crate) fn reload(host: &mut dyn ServerHost, encoded: &str) -> Result<(), Str
         }
     })?;
     let new_pack = next.pack.clone();
-    let previous = CONFIG
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .replace(next);
-    let old_pack = previous.and_then(|config| config.pack);
-    if old_pack != new_pack {
+    let (old_pack, pack_changed) = {
+        let mut config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        let old_pack = config.replace(next).and_then(|menu| menu.pack);
+        let changed = pack_offer_changed(old_pack.as_ref(), new_pack.as_ref());
+        if changed {
+            // Old readiness cannot revive if a previously-used pack is enabled again.
+            let mut ready = PACKS_READY.lock().unwrap_or_else(|e| e.into_inner());
+            *ready = None;
+        }
+        (old_pack, changed)
+    };
+    if pack_changed {
         for player in host.players().server_players() {
             if let Some(old) = &old_pack {
                 let _ = player.pop_resource_pack(host, Some(old.id));
@@ -1408,5 +1450,65 @@ mod display_regression_tests {
             destination_slots(5).collect::<Vec<_>>(),
             [5, 6, 7, 14, 15, 16, 23, 24, 25]
         );
+    }
+}
+
+#[cfg(test)]
+mod pack_selector_tests {
+    use super::{apply_pack_status, pack_offer_changed};
+    use mod_api::ResourcePackOffer;
+    use std::collections::HashMap;
+
+    fn offer(id: u128, marker: char) -> ResourcePackOffer {
+        let mut offer = ResourcePackOffer::new(id, "https://example.invalid/pack.zip");
+        offer.sha1 = marker.to_string().repeat(40);
+        offer
+    }
+
+    #[test]
+    fn late_a_success_or_failure_never_overwrites_applied_b() {
+        let mut ready = HashMap::new();
+        apply_pack_status(&mut ready, Some(2), 17, 2, 0);
+        for status in 0..=7 {
+            apply_pack_status(&mut ready, Some(2), 17, 1, status);
+            assert_eq!(ready.get(&17), Some(&2));
+        }
+    }
+
+    #[test]
+    fn old_success_is_ignored_before_b_applies_or_when_pack_is_disabled() {
+        let mut ready = HashMap::new();
+        for expected in [Some(2), None] {
+            apply_pack_status(&mut ready, expected, 17, 1, 0);
+            assert!(!ready.contains_key(&17));
+        }
+    }
+
+    #[test]
+    fn current_pending_or_failure_is_text_and_current_applied_is_per_viewer() {
+        let mut ready = HashMap::new();
+        apply_pack_status(&mut ready, Some(2), 22, 2, 0);
+        for status in 1..=7 {
+            apply_pack_status(&mut ready, Some(2), 17, 2, status);
+            assert!(!ready.contains_key(&17));
+            apply_pack_status(&mut ready, Some(2), 17, 2, 0);
+            assert_eq!(ready.get(&17), Some(&2));
+            apply_pack_status(&mut ready, Some(2), 17, 2, status);
+            assert!(!ready.contains_key(&17));
+            assert_eq!(ready.get(&22), Some(&2));
+        }
+    }
+
+    #[test]
+    fn same_pack_reload_never_reoffers_but_changed_identity_does() {
+        let old = offer(1, 'a');
+        let mut same = old.clone();
+        same.url = "https://mirror.example.invalid/pack.zip".to_owned();
+        assert!(!pack_offer_changed(Some(&old), Some(&same)));
+        assert!(!pack_offer_changed(None, None));
+        assert!(pack_offer_changed(None, Some(&old)));
+        assert!(pack_offer_changed(Some(&old), None));
+        assert!(pack_offer_changed(Some(&old), Some(&offer(2, 'b'))));
+        assert!(pack_offer_changed(Some(&old), Some(&offer(1, 'b'))));
     }
 }
