@@ -1,4 +1,3 @@
-mod book;
 use crate::chat_style::{self, Edit};
 use mod_api::{Compound, PlayerRef, ServerHost, Tag, Text};
 use std::collections::HashMap;
@@ -178,23 +177,6 @@ fn panel_ready(uuid: u128) -> bool {
         .rsplit('/')
         .next()
         .is_some_and(|file| file.starts_with("horizon-traveller-panel-") && file.ends_with(".zip"))
-        && PACKS_READY
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .and_then(|ready| ready.get(&uuid))
-            == Some(&pack.id)
-}
-
-fn book_ready(uuid: u128) -> bool {
-    let config = CONFIG.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(pack) = config.as_ref().and_then(|config| config.pack.as_ref()) else {
-        return false;
-    };
-    pack.url
-        .rsplit('/')
-        .next()
-        .is_some_and(|file| file.starts_with("horizon-traveller-book-") && file.ends_with(".zip"))
         && PACKS_READY
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -522,9 +504,6 @@ fn invisible_button(
 }
 
 fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
-    if book::open(host, player, &page, page.main && book_ready(player.uuid())) {
-        return;
-    }
     const MAIN_SLOTS: [usize; 8] = [1, 3, 5, 7, 10, 12, 14, 16];
     let art = page.main && panel_ready(player.uuid());
     let rows: u8 = if art {
@@ -639,9 +618,6 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page) {
 }
 
 pub(crate) fn forget_menu(uuid: u128, window: Option<i32>) {
-    if window.is_none() {
-        book::forget(uuid);
-    }
     let mut open = OPEN_MENUS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(open) = open.as_mut() {
         if open
@@ -678,23 +654,13 @@ pub(crate) fn click(host: &mut dyn ServerHost, event: &mod_api::MenuClickedEvent
     else {
         return;
     };
-    perform(host, player, action);
-}
-
-pub(crate) fn book_click(host: &mut dyn ServerHost, player: PlayerRef, token: u32, index: usize) {
-    if let Some(action) = book::choose(player.uuid(), token, index) {
-        perform(host, player, action);
-    }
-}
-
-fn perform(host: &mut dyn ServerHost, player: PlayerRef, action: Action) {
     match action {
         Action::Run(line) if line == "/menu" => open(host, player, "main"),
         Action::Run(line) if line.starts_with("/menu ") && line != "/menu clock" => {
             open(host, player, &line[6..])
         }
         Action::Run(line) => {
-            host.close_menu(player.uuid());
+            host.close_menu(event.uuid);
             if line == "/menu clock" {
                 give_clock(host, player);
             } else {
@@ -702,14 +668,14 @@ fn perform(host: &mut dyn ServerHost, player: PlayerRef, action: Action) {
             }
         }
         Action::Prompt(usage) => {
-            host.close_menu(player.uuid());
+            host.close_menu(event.uuid);
             let _ = player.tell(host, Text::literal(format!("请在聊天栏输入 {usage}")));
         }
         Action::Unavailable => {
             let _ = player.tell(host, Text::literal("这个功能尚未开放。"));
         }
         Action::EditStyle { name, edit } => apply_style(host, player, &name, edit),
-        Action::Close => host.close_menu(player.uuid()),
+        Action::Close => host.close_menu(event.uuid),
     }
 }
 

@@ -96,7 +96,6 @@ impl Hooks for Mod {
         event.commands.extend([
             mod_api::Command::new("menu"),
             mod_api::Command::new("menupack"),
-            mod_api::Command::new("menuselect <token:word> <index:integer>"),
             mod_api::Command::op("chatstyle open <player_id:word>", 2),
             mod_api::Command::op("chatstyle title <player_id:word> <value:text>", 2),
             mod_api::Command::op("chatstyle color <player_id:word> <value:text>", 2),
@@ -324,22 +323,6 @@ impl Hooks for Mod {
                     menu::apply_style(host, player, name, edit);
                 } else {
                     reply_to(host, sender_player, "请输入一个或两个 #RRGGBB 颜色值。");
-                }
-                return mod_api::Flow::Cancel;
-            }
-            "menuselect" => {
-                if let (
-                    Some(player),
-                    Some(mod_api::CommandArgumentValue::String(token)),
-                    Some(mod_api::CommandArgumentValue::Integer(index)),
-                ) = (
-                    sender_player,
-                    event.command.argument("token"),
-                    event.command.argument("index"),
-                ) {
-                    if let (Ok(token), Ok(index)) = (token.parse(), usize::try_from(*index)) {
-                        menu::book_click(host, player, token, index);
-                    }
                 }
                 return mod_api::Flow::Cancel;
             }
