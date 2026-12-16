@@ -1,0 +1,212 @@
+diff --git a/crates/horizon-client/src/lan/conn.rs b/crates/horizon-client/src/lan/conn.rs
+index feb35b1..693cf8b 100644
+--- a/crates/horizon-client/src/lan/conn.rs
++++ b/crates/horizon-client/src/lan/conn.rs
+@@ -8,6 +8,7 @@
+ //! keep-alive schedule on their own so a long tick never times a client out.
+ mod cauldron_wire;
+ mod payloads;
++mod play_timeout;
+ use super::config_payloads::ConfigIo;
+ use super::{
+     Body, Joined, NetEvent, Out, Shared, chunk_cache,
+@@ -51,7 +52,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
+ /// How long the handshake, a status request and the login may wait for the client's next packet,
+ /// where vanilla waits 30 s: a client answers these at once, and each connection holds a thread
+ /// and one of the places the server keeps for connections, which a crowd of silent or slow
+-/// sockets would otherwise take for 30 s each. Configuration and play keep [`READ_TIMEOUT`] (a
++/// sockets would otherwise take for 30 s each. Configuration keeps [`READ_TIMEOUT`] (a
+ /// resource pack downloads in configuration).
+ const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
+ /// How long the configuration steps a client completes by itself (answering the known packs,
+@@ -653,6 +654,7 @@ impl PlayerSender {
+                 Arc::new(KeepAliveWatch {
+                     start: Instant::now(),
+                     alive: Arc::new(AtomicI64::new(-1)),
++                    timeout: READ_TIMEOUT,
+                 }),
+             ),
+             wire: None,
+@@ -3033,9 +3035,11 @@ fn play(
+         }
+     };
+     let latency = Arc::new(AtomicI32::new(0));
++    let timeout = play_timeout::configured();
+     let watch = Arc::new(KeepAliveWatch {
+         start: Instant::now(),
+         alive: Arc::new(AtomicI64::new(-1)),
++        timeout,
+     });
+     let undrained = Arc::<Undrained>::default();
+     let packet_counts = Arc::<super::packet_counts::PacketCounts>::default();
+@@ -3125,7 +3129,7 @@ fn play(
+         .as_ref()
+         .and_then(|before_play| shared.reached_play(before_play));
+     let (socket, reader, writer) = c.detach();
+-    io_pool::adopt(socket, (reader, writer), outbox, session, READ_TIMEOUT);
++    io_pool::adopt(socket, (reader, writer), outbox, session, timeout);
+     // The minute's report, if reaching play made it due, waits until the socket is posted.
+     if let Some(report) = report {
+         shared.write_report(report);
+@@ -3256,9 +3260,13 @@ impl io_pool::Session for PlayConn {
+                     && k.id == sent
+                 {
+                     self.watch.alive.store(k.id, Ordering::Relaxed);
+-                    let ms = i32::try_from(at.elapsed().as_millis()).unwrap_or(i32::MAX);
+-                    let old = self.latency.load(Ordering::Relaxed);
+-                    self.latency.store((old * 3 + ms) / 4, Ordering::Relaxed);
++                    let sample = at.elapsed();
++                    // A suspended client can answer later without reporting minutes of network latency.
++                    if sample <= READ_TIMEOUT {
++                        let ms = sample.as_millis() as i32;
++                        let old = self.latency.load(Ordering::Relaxed);
++                        self.latency.store((old * 3 + ms) / 4, Ordering::Relaxed);
++                    }
+                     self.sent_at = None;
+                     Verdict::Go
+                 } else if self.is_owner() {
+@@ -3833,14 +3841,15 @@ struct KeepAliveWatch {
+     start: Instant,
+     /// The id of the last keep-alive the client answered (-1: none yet).
+     alive: Arc<AtomicI64>,
++    timeout: Duration,
+ }
+ impl KeepAliveWatch {
+-    /// keepConnectionAlive sends a keep-alive 15 s after the last and drops
+-    /// a client that has not answered it 15 s later: nothing answered of
+-    /// what was sent in the last 30 s.
+     fn timed_out(&self) -> bool {
+-        let answered = u64::try_from(self.alive.load(Ordering::Relaxed)).unwrap_or(0);
+-        self.start.elapsed() > Duration::from_millis(answered) + 2 * KEEP_ALIVE_EVERY
++        play_timeout::expired(
++            self.start.elapsed(),
++            self.alive.load(Ordering::Relaxed),
++            self.timeout,
++        )
+     }
+ }
+ 
+@@ -5644,6 +5653,7 @@ mod tests {
+             watch: Arc::new(KeepAliveWatch {
+                 start: Instant::now(),
+                 alive: Arc::new(AtomicI64::new(-1)),
++                timeout: READ_TIMEOUT,
+             }),
+             latency: Arc::new(AtomicI32::new(0)),
+             sent_at: None,
+@@ -5743,6 +5753,7 @@ mod tests {
+             watch: Arc::new(KeepAliveWatch {
+                 start: Instant::now(),
+                 alive: Arc::new(AtomicI64::new(-1)),
++                timeout: READ_TIMEOUT,
+             }),
+             latency: Arc::new(AtomicI32::new(0)),
+             sent_at: None,
+@@ -5858,6 +5869,7 @@ mod tests {
+         let watch = |start, answered| KeepAliveWatch {
+             start,
+             alive: Arc::new(AtomicI64::new(answered)),
++            timeout: READ_TIMEOUT,
+         };
+         assert!(!watch(ago(29), -1).timed_out());
+         assert!(watch(ago(31), -1).timed_out());
+@@ -5931,6 +5943,7 @@ mod tests {
+             watch: Arc::new(KeepAliveWatch {
+                 start: Instant::now(),
+                 alive: Arc::new(AtomicI64::new(-1)),
++                timeout: READ_TIMEOUT,
+             }),
+             latency: Arc::new(AtomicI32::new(0)),
+             sent_at: pending.map(|id| (id, Instant::now())),
+@@ -5987,6 +6000,7 @@ mod tests {
+             watch: Arc::new(KeepAliveWatch {
+                 start: Instant::now(),
+                 alive: Arc::new(AtomicI64::new(-1)),
++                timeout: READ_TIMEOUT,
+             }),
+             latency: Arc::new(AtomicI32::new(0)),
+             sent_at: None,
+@@ -6075,6 +6089,7 @@ mod outgoing_budget_tests {
+                 Arc::new(KeepAliveWatch {
+                     start: Instant::now(),
+                     alive: Arc::new(AtomicI64::new(-1)),
++                    timeout: READ_TIMEOUT,
+                 }),
+             ),
+             wire: None,
+@@ -6482,6 +6497,7 @@ mod handshake_hook_tests {
+             watch: Arc::new(KeepAliveWatch {
+                 start: Instant::now(),
+                 alive: Arc::new(AtomicI64::new(-1)),
++                timeout: READ_TIMEOUT,
+             }),
+             latency: Arc::new(AtomicI32::new(0)),
+             sent_at: None,
+@@ -6540,6 +6556,7 @@ mod handshake_hook_tests {
+             watch: Arc::new(KeepAliveWatch {
+                 start: Instant::now(),
+                 alive: Arc::new(AtomicI64::new(-1)),
++                timeout: READ_TIMEOUT,
+             }),
+             latency: Arc::new(AtomicI32::new(0)),
+             sent_at: None,
+@@ -6583,6 +6600,7 @@ mod handshake_hook_tests {
+             watch: Arc::new(KeepAliveWatch {
+                 start: Instant::now(),
+                 alive: Arc::new(AtomicI64::new(-1)),
++                timeout: READ_TIMEOUT,
+             }),
+             latency: Arc::new(AtomicI32::new(0)),
+             sent_at: None,
+diff --git a/crates/horizon-client/src/lan/conn/play_timeout.rs b/crates/horizon-client/src/lan/conn/play_timeout.rs
+new file mode 100644
+index 0000000..82ab0ab
+--- /dev/null
++++ b/crates/horizon-client/src/lan/conn/play_timeout.rs
+@@ -0,0 +1,46 @@
++//! Grace period for players whose socket stays open while their app is suspended.
++use std::sync::OnceLock;
++use std::time::Duration;
++
++const DEFAULT_SECONDS: u64 = 30;
++const MAX_SECONDS: u64 = 180;
++const KEY: &str = "HORIZON_PLAY_TIMEOUT_SECONDS";
++
++fn parse(input: Option<&str>) -> Duration {
++    let seconds = input
++        .and_then(|value| value.parse::<u64>().ok())
++        .filter(|&seconds| (DEFAULT_SECONDS..=MAX_SECONDS).contains(&seconds))
++        .unwrap_or(DEFAULT_SECONDS);
++    Duration::from_secs(seconds)
++}
++
++pub(crate) fn configured() -> Duration {
++    static TIMEOUT: OnceLock<Duration> = OnceLock::new();
++    *TIMEOUT.get_or_init(|| parse(std::env::var(KEY).ok().as_deref()))
++}
++
++pub(crate) fn expired(elapsed: Duration, last_acknowledged_id: i64, timeout: Duration) -> bool {
++    let sent_at = Duration::from_millis(u64::try_from(last_acknowledged_id).unwrap_or(0));
++    elapsed.saturating_sub(sent_at) > timeout
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn default_and_invalid_values_keep_vanilla_timeout() {
++        for input in [None, Some("none"), Some("2"), Some("181")] {
++            assert_eq!(parse(input), Duration::from_secs(30));
++        }
++    }
++
++    #[test]
++    fn suspended_client_can_return_before_configured_timeout() {
++        let timeout = parse(Some("120"));
++        assert!(!expired(Duration::from_secs(90), -1, timeout));
++        assert!(expired(Duration::from_secs(121), -1, timeout));
++        assert!(!expired(Duration::from_secs(130), 15_000, timeout));
++        assert!(expired(Duration::from_secs(136), 15_000, timeout));
++    }
++}

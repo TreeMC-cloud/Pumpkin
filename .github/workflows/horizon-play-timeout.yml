@@ -1,0 +1,57 @@
+name: Build Horizon Windows play timeout
+on:
+  push:
+    branches: [horizon-mods-build]
+    paths:
+      - '.github/workflows/horizon-play-timeout.yml'
+      - 'horizon-runtime/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      HORIZON_NIGHTLY: '2026-12-13 7ec3f5b'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: horizon-rust/horizon
+          ref: 7ec3f5b46c2cd06bff377e8080bffef3e7edff19
+          path: engine
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # pinned upstream action
+        with:
+          toolchain: '1.99.1'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine -> target
+      - name: Apply and test the play timeout patch
+        shell: bash
+        run: |
+          git -C engine apply --check ../horizon-runtime/play-timeout.patch
+          git -C engine apply ../horizon-runtime/play-timeout.patch
+          rustc --edition 2024 --test engine/crates/horizon-client/src/lan/conn/play_timeout.rs -o play-timeout-tests.exe
+          ./play-timeout-tests.exe
+      - name: Build the pinned Horizon runtime
+        working-directory: engine
+        run: cargo build --release --locked -p horizon-official --bin horizon-official
+      - name: Verify and stage the Windows executable
+        shell: bash
+        run: |
+          python engine/tools/check_pe_arch.py x64 engine/target/release/horizon-official.exe
+          python engine/tools/check_imports.py engine/target/release/horizon-official.exe
+          mkdir -p artifact
+          cp engine/target/release/horizon-official.exe artifact/horizon-client.exe
+          sha256sum artifact/horizon-client.exe > artifact/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horizon-windows-play-timeout
+          path: artifact
+          if-no-files-found: error
