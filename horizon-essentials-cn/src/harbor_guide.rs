@@ -54,7 +54,7 @@ mod tests {
     #[test]
     fn fail_closed_harbor_and_survival() {
         let t = page(Some("routes")).unwrap();
-        for s in ["不是渡渡鸟", "未设置", "返回"] {
+        for s in ["不是新渡口", "未设置", "返回"] {
             assert!(t.contains(s));
         }
     }
