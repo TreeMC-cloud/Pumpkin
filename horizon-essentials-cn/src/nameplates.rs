@@ -46,7 +46,7 @@ pub(crate) fn refresh(host: &mut dyn ServerHost, players: &[PlayerRef]) {
     for &viewer in players {
         let graphics = crate::menu::title_pack_ready(viewer.uuid());
         let npc_graphics =
-            crate::menu::applied_pack_sha1(viewer.uuid()).as_deref() == Some(crate::menu::NPC_PACK);
+            crate::menu::npc_badge_ready(viewer.uuid());
         let visible = viewers.entry(viewer.uuid()).or_default();
         visible.retain(|&uuid, _| {
             if titled.iter().any(|(id, _, _)| *id == uuid) {

@@ -226,6 +226,7 @@ mod sidebar_menu_config_tests {
 }
 
 pub(crate) const NPC_PACK: &str = "06c02bb1be5e66c13685c749d62ec583064ba794";
+pub(crate) const V13_PACK: &str = "6b4370223258226ee51b81ad957cba4176ba5c08";
 static LAST_PACK: Mutex<Option<HashMap<u128, (u128, i32)>>> = Mutex::new(None);
 fn pack_message(status: i32) -> &'static str {
     match status {
@@ -344,12 +345,20 @@ pub(crate) fn forget_pack(uuid: u128) {
 #[derive(Clone, Copy)]
 struct Panel {
     city: bool,
+    submenus: bool,
     toolbar: bool,
     badges: bool,
 }
 
 pub(crate) fn title_pack_ready(uuid: u128) -> bool {
     ready_panel(uuid).is_some_and(|panel| panel.badges)
+}
+
+pub(crate) fn npc_badge_ready(uuid: u128) -> bool {
+    matches!(
+        applied_pack_sha1(uuid).as_deref(),
+        Some(NPC_PACK) | Some(V13_PACK)
+    )
 }
 
 /// The SHA of the pack this viewer actually applied, not the offered/pending pack.
@@ -377,11 +386,14 @@ fn ready_panel(uuid: u128) -> Option<Panel> {
     {
         return None;
     }
-    let city = (file == "horizon-traveller-panel-v12.zip" && pack.sha1 == NPC_PACK)
+    let submenus = file == "horizon-traveller-panel-v13.zip" && pack.sha1 == V13_PACK;
+    let city = submenus
+        || (file == "horizon-traveller-panel-v12.zip" && pack.sha1 == NPC_PACK)
         || file == "horizon-traveller-panel-v11.zip"
             && pack.sha1 == "63a5fb47e10e1d23933465a132cbd0347885ba4b";
     Some(Panel {
         city,
+        submenus,
         toolbar: city
             || matches!(
                 file,
@@ -782,11 +794,20 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
     const MAIN_SLOTS: [usize; 8] = [1, 3, 5, 7, 10, 12, 14, 16];
     let ready = ready_panel(player.uuid());
     let custom = match key {
-        "city" => Some(0x20),
-        "pier" => Some(0x21),
+        "city" if ready.is_some_and(|panel| panel.city) => Some(0x20),
+        "pier" if ready.is_some_and(|panel| panel.city) => Some(0x21),
+        "homes" if ready.is_some_and(|panel| panel.submenus) => Some(0x22),
+        "economy" if ready.is_some_and(|panel| panel.submenus) => Some(0x23),
+        "info" if ready.is_some_and(|panel| panel.submenus) => Some(0x24),
+        "worlds" if ready.is_some_and(|panel| panel.submenus) => Some(0x25),
+        "ferry" if ready.is_some_and(|panel| panel.submenus) => Some(0x26),
+        "inn" if ready.is_some_and(|panel| panel.submenus) => Some(0x27),
+        "welcome" if ready.is_some_and(|panel| panel.submenus) => Some(0x28),
+        "player_teleport" if ready.is_some_and(|panel| panel.submenus) => Some(0x29),
+        "teleport" if ready.is_some_and(|panel| panel.submenus) => Some(0x2A),
         _ => None,
     }
-    .filter(|_| ready.is_some_and(|panel| panel.city) && page.buttons.len() == 8);
+    .filter(|_| page.buttons.len() == 8);
     if custom.is_some() {
         let admin = player.permission_level(host).is_some_and(|v| v >= 2);
         page.buttons
@@ -797,7 +818,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
     let art = panel.is_some();
     let toolbar = panel.is_some_and(|panel| panel.toolbar);
     let badges = title_pack_ready(player.uuid());
-    let destinations = badges && key == "teleport";
+    let destinations = badges && key == "teleport" && custom.is_none();
     let rows: u8 = if destinations {
         4
     } else if art {
@@ -1285,32 +1306,19 @@ fn badge_preview_for(name: &str, index: usize, current: &str) -> Page {
     form(header, &hint, actions)
 }
 
-fn destinations_page(host: &dyn ServerHost) -> Page {
-    let (header, label, action) =
-        match crate::persistence::read(host, |data| data.survival.is_some()) {
-            Ok(true) => ("目的地", "生存大陆", Action::Run("/survival".to_owned())),
-            Ok(false) => (
-                "目的地 · 生存大陆未设置",
-                "生存大陆 · 尚未设置",
-                Action::Notice("生存大陆传送点尚未设置。"),
-            ),
-            Err(_) => (
-                "目的地 · 生存大陆暂不可用",
-                "生存大陆 · 暂不可用",
-                Action::Notice("暂时无法读取生存大陆传送点，请联系管理员。"),
-            ),
-        };
-    page(
-        header,
-        "",
+fn destinations_page(_host: &dyn ServerHost) -> Page {
+    form(
+        "快捷传送",
+        "选好目的地即可安全传送。",
         vec![
-            command("主城广场", "/spawn"),
-            Button {
-                label: label.to_owned(),
-                icon: Icon::Action,
-                action,
-            },
+            command("渡渡鸟主城", "/harbor"),
+            command("生存大陆", "/survival"),
             command("玩家传送", "/menu player_teleport"),
+            command("原世界主城", "/spawn"),
+            command("活动世界", "/worlds tp events"),
+            command("世界与渡口", "/menu worlds"),
+            command("传送码头", "/menu pier"),
+            command("返回主菜单", "/menu"),
         ],
     )
 }
@@ -1323,7 +1331,11 @@ fn player_teleport_page() -> Page {
             command("选择在线玩家", "/menu tpa_list_1"),
             command("接受收到的请求", "/tpaccept"),
             command("拒绝收到的请求", "/tpdeny"),
-            command("返回目的地", "/menu teleport"),
+            command("输入玩家名传送", "/menu tpa"),
+            command("前往渡渡鸟", "/harbor"),
+            command("前往生存大陆", "/survival"),
+            command("传送码头", "/menu pier"),
+            command("返回快捷传送", "/menu teleport"),
         ],
     )
 }
@@ -1393,8 +1405,8 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
         .is_some_and(|level| level >= 2);
     let page = match key {
         "main" => main_page(admin),
-        "homes" => page(
-            "我的家",
+        "homes" => form(
+            "我的家园",
             "默认家与命名家可以分别保存。",
             vec![
                 command("回到默认家", "/home"),
@@ -1402,6 +1414,9 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
                 command("前往命名家", "/menu home_go"),
                 command("设置命名家", "/menu home_set"),
                 command("删除一个家", "/menu home_remove"),
+                command("安家驿站", "/menu inn"),
+                command("前往渡渡鸟", "/harbor"),
+                command("返回主菜单", "/menu"),
             ],
         ),
         "home_go" => entry(
@@ -1498,10 +1513,13 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             "林舟 · 安家驿站",
             "先找到安全落脚处，再记录家的位置。",
             vec![
-                command("我的家", "/menu homes"),
-                command("拜访朋友", "/menu player_teleport"),
+                command("我的家园", "/menu homes"),
+                command("回到默认家", "/home"),
+                command("拜访好友", "/menu player_teleport"),
+                command("在当前位置设置默认家", "/sethome"),
                 command("领取旅行时钟", "/menu clock"),
                 command("前往传送码头", "/menu pier"),
+                command("前往渡渡鸟", "/harbor"),
                 command("返回服务大厅", "/menu city"),
             ],
         ),
@@ -1511,9 +1529,11 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             vec![
                 command("一 · 查阅渡口告示", "/menu board"),
                 command("二 · 领取旅行时钟", "/menu clock"),
-                command("三 · 了解可去的世界", "/worlds list"),
-                command("四 · 到驿站学习安家", "/menu inn"),
-                command("五 · 了解转账与余额", "/menu economy"),
+                command("三 · 前往渡渡鸟主城", "/harbor"),
+                command("四 · 了解可去的世界", "/worlds list"),
+                command("五 · 到驿站学习安家", "/menu inn"),
+                command("六 · 了解转账与余额", "/menu economy"),
+                command("七 · 咨询渡口向导", "/menu ferry"),
                 command("返回服务大厅", "/menu city"),
             ],
         ),
@@ -1534,12 +1554,13 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             "世界与渡口",
             "传送前会检查目标世界和落点。",
             vec![
+                command("渡渡鸟 · 主城广场", "/harbor"),
+                command("原世界主城广场", "/spawn"),
+                command("活动世界", "/worlds tp events"),
                 command("查看所在世界", "/worlds where"),
                 command("查看开放世界", "/worlds list"),
-                command("渡渡鸟 · 访客入口", "/harbor"),
-                command("活动世界", "/worlds tp events"),
                 command("渡口向导", "/menu ferry"),
-                command("主城广场", "/spawn"),
+                command("传送码头", "/menu pier"),
                 command("返回服务器与设置", "/menu info"),
             ],
         ),
@@ -1549,9 +1570,11 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             vec![
                 command("初到此地", "/harborguide first"),
                 command("如何前往朋友身边", "/harborguide routes"),
+                command("前往渡渡鸟主城", "/harbor"),
                 command("查看渡渡鸟状态", "/worlds info harbor"),
                 command("查看活动世界", "/worlds info events"),
                 command("前往码头", "/menu pier"),
+                command("查看公告栏", "/menu board"),
                 command("返回服务大厅", "/menu city"),
             ],
         ),
@@ -1566,12 +1589,18 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             submit("发送请求", "/tpa <玩家>"),
             "/menu player_teleport",
         ),
-        "economy" => page(
+        "economy" => form(
             "金币与转账",
             "查询自己的余额，或向在线玩家转账。",
             vec![
                 command("查看金币余额", "/bal"),
                 command("向玩家转账", "/menu pay"),
+                command("渡渡鸟服务大厅", "/menu city"),
+                command("前往传送码头", "/menu pier"),
+                command("我的家园", "/menu homes"),
+                command("新客手册", "/menu welcome"),
+                command("渡口公告栏", "/menu board"),
+                command("返回主菜单", "/menu"),
             ],
         ),
         "pay" => entry(
