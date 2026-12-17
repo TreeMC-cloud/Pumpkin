@@ -307,6 +307,9 @@ pub(crate) fn pack_status(host: &mut dyn ServerHost, uuid: u128, pack: u128, sta
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(uuid, (pack, status));
+    if old != Some((pack, status)) {
+        crate::pack_trace::record(pack, status);
+    }
     if old != Some((pack, status))
         && let Some(p) = host.player(uuid)
     {
@@ -402,6 +405,7 @@ pub(crate) fn offer_pack(host: &mut dyn ServerHost, uuid: u128) {
     {
         let id = pack.id;
         if player.push_resource_pack(host, pack).is_err() {
+            crate::pack_trace::record(id, -2);
             LAST_PACK
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -414,6 +418,7 @@ pub(crate) fn offer_pack(host: &mut dyn ServerHost, uuid: u128) {
                 .unwrap_or_else(|e| e.into_inner())
                 .get_or_insert_with(HashMap::new)
                 .insert(uuid, (id, -1));
+            crate::pack_trace::record(id, -1);
             let _ = player.tell(
                 host,
                 Text::literal("§b[渡渡鸟] 已发送材质包邀请，输入 /packstatus 查看状态。"),
@@ -458,7 +463,8 @@ pub(crate) fn reload(host: &mut dyn ServerHost, encoded: &str) -> Result<(), Str
                 let _ = player.pop_resource_pack(host, Some(old.id));
             }
             if let Some(new) = &new_pack {
-                let _ = player.push_resource_pack(host, new.clone());
+                let result = player.push_resource_pack(host, new.clone());
+                crate::pack_trace::record(new.id, if result.is_ok() { -1 } else { -2 });
             }
         }
     }

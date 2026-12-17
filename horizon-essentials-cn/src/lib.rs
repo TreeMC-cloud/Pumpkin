@@ -9,6 +9,7 @@ mod harbor_writer;
 mod menu;
 mod menu_footer;
 mod nameplates;
+mod pack_trace;
 mod sidebar_art;
 mod sidebar_profile;
 
@@ -370,6 +371,7 @@ impl Hooks for Mod {
         host: &mut dyn mod_api::ServerHost,
         _: &mut mod_api::ServerTickEvent<'_>,
     ) {
+        pack_trace::tick(host);
         guide_npc::tick();
         runtime_worlds::tick(host);
         harbor_writer::server_tick(host);
