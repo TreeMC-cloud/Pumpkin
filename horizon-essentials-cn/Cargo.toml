@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [package.metadata.horizon]
-sdk = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
+sdk = "e79538f24f2090d38f51b25ac5e86c222c6bf562"
 
 [lib]
 crate-type = ["cdylib"]

@@ -1,0 +1,139 @@
+name: Horizon Essentials e79538f exact-source WASM
+on:
+  push:
+    branches: [horizon-essentials-e79538f-source]
+    paths:
+      - '.github/workflows/horizon-essentials-e79538f.yml'
+      - 'horizon-essentials-cn/**'
+permissions:
+  contents: read
+concurrency:
+  group: horizon-essentials-e79538f-source
+  cancel-in-progress: false
+env:
+  HORIZON_REF: 'e79538f24f2090d38f51b25ac5e86c222c6bf562'
+  HORIZON_RUST: '1.99.1'
+  HORIZON_TELEMETRY_URL: 'off'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  candidate:
+    if: github.repository == 'TreeMC-cloud/Pumpkin' && github.ref == 'refs/heads/horizon-essentials-e79538f-source'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - name: Check out exact plugin candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Check out exact public Horizon source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: horizon-rust/horizon
+          ref: ${{ env.HORIZON_REF }}
+          path: horizon
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: '1.99.1'
+          components: rust-src
+          targets: wasm32-unknown-unknown
+      - name: Build exact official mod tools (not the game)
+        shell: bash
+        working-directory: horizon
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HORIZON_REF"
+          test "$(cat tools/ci/rust-version)" = "$HORIZON_RUST"
+          python3 -c 'import json; assert json.load(open("research-lock.json"))["minecraft"]["version"] == "26.3"'
+          cargo build --locked -p cargo-horizon-mod -p horizon-stage
+          printf '%s\n' "$PWD/target/debug" >> "$GITHUB_PATH"
+          rustc -vV
+      - name: Stage only the plugin in the pinned public source workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git -C horizon status --porcelain --untracked-files=no)"
+          out="$RUNNER_TEMP/essentials-e79538f-output"
+          mkdir -p "$out"
+          cp horizon/Cargo.lock "$out/upstream-Cargo.lock"
+          horizon-stage surface "$PWD/horizon" "$out/surface.json" --calls "$out/calls.json"
+          cp -a candidate/horizon-essentials-cn horizon/essentials-e79538f
+          python3 - <<'PY'
+          import os, pathlib, tomllib
+          root=pathlib.Path("horizon")
+          path=root/"essentials-e79538f/Cargo.toml"
+          text=path.read_text()
+          sdk_path='.horizon/sdk/api/crates/horizon-mod-api'
+          assert text.count(sdk_path) == 1
+          assert tomllib.loads(text)["package"]["metadata"]["horizon"]["sdk"] == os.environ["HORIZON_REF"]
+          path.write_text(text.replace(sdk_path, "../crates/horizon-mod-api"))
+          ws=root/"Cargo.toml"
+          text=ws.read_text()
+          mark='members = [\n'
+          assert text.count(mark) == 1
+          ws.write_text(text.replace(mark, mark+'    "essentials-e79538f",\n', 1))
+          PY
+          horizon-stage uses "$out/surface.json" "$PWD/horizon/essentials-e79538f" --json "$out/uses.json" --made-for "$HORIZON_REF" > "$out/sdk-uses-report.txt"
+          horizon-stage fits "$out/uses.json" "$out/surface.json" | tee "$out/FITS.txt"
+      - name: Build with the official source-workspace SDK
+        shell: bash
+        working-directory: horizon/essentials-e79538f
+        run: |
+          set -euo pipefail
+          test ! -e target/horizon-mod/horizon_essentials_cn.hmod
+          cargo horizon-mod build --wasm
+          test -s target/horizon-mod/horizon_essentials_cn.hmod
+          out="$RUNNER_TEMP/essentials-e79538f-output"
+          cp target/horizon-mod/horizon_essentials_cn.hmod "$out/"
+          cp ../Cargo.lock "$out/compiled-Cargo.lock"
+          cargo horizon-mod check "$out/horizon_essentials_cn.hmod"
+      - name: Verify lock, archive integrity, exact metadata and hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/essentials-e79538f-output"
+          cd "$out"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, tomllib, zipfile
+          def packages(file):
+              return {(p['name'],p['version'],p.get('source')):p for p in tomllib.loads(pathlib.Path(file).read_text())['package']}
+          old=packages('upstream-Cargo.lock')
+          built=packages('compiled-Cargo.lock')
+          assert old.keys() <= built.keys(), old.keys()-built.keys()
+          assert {p[0] for p in built.keys()-old.keys()} == {'horizon-essentials-cn'}, built.keys()-old.keys()
+          assert not [k for k in old if built[k].get('checksum') != old[k].get('checksum')]
+          with zipfile.ZipFile('horizon_essentials_cn.hmod') as z:
+              assert z.testzip() is None
+              assert len(z.namelist()) == len(set(z.namelist()))
+              manifest=tomllib.loads(z.read('horizon-mod.toml').decode())
+              cargo=tomllib.loads(z.read('Cargo.toml').decode())
+              wasm=z.read('mod.wasm')
+              assert manifest['id']=='horizon_essentials_cn' and manifest['side']=='server'
+              assert cargo['package']['metadata']['horizon']['sdk']==os.environ['HORIZON_REF']
+              assert manifest['wasm']['toolchain'].split()[0]==os.environ['HORIZON_RUST']
+              assert wasm[:8]==b'\0asm\1\0\0\0'
+              assert manifest['wasm']['sha512'].lower()==hashlib.sha512(wasm).hexdigest()
+              assert 'uses.json' not in z.namelist(), 'source-workspace unexpectedly changed packaging contract'
+              print('hmod CRC and wasm SHA-512 verified; SDK metadata exact; no embedded uses in source-workspace mode')
+          uses=json.loads(pathlib.Path('uses.json').read_text())
+          assert uses['made_for']==os.environ['HORIZON_REF'] and len(uses['entries'])>0
+          assert not any(u['id']=='type:client::widgets::Button' for u in uses['entries'])
+          with open('BUILD-INFO.txt','w') as out:
+              print('status=CANDIDATE_NOT_DEPLOYED', file=out)
+              print('package_mode=official-exact-source-workspace', file=out)
+              print('uses=official-external-sidecar', file=out)
+              for key in ('HORIZON_REF','HORIZON_RUST','GITHUB_SHA','GITHUB_RUN_ID'):
+                  print(f'{key}={os.environ[key]}',file=out)
+          PY
+          sha256sum horizon_essentials_cn.hmod uses.json FITS.txt compiled-Cargo.lock upstream-Cargo.lock BUILD-INFO.txt surface.json calls.json > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: horizon-essentials-cn-e79538f-wasm-candidate
+          path: ${{ runner.temp }}/essentials-e79538f-output/
+          if-no-files-found: error
+          retention-days: 3

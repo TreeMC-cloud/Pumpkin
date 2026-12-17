@@ -411,7 +411,7 @@ fn player_list(host: &dyn ServerHost, viewer: PlayerRef, requested: usize) -> Pa
         .iter()
         .skip((current - 1) * PAGE_SIZE)
         .take(PAGE_SIZE)
-        .map(|name| Button::new(name, &format!("/tpa {name}"), Icon::Player))
+        .map(|name| MenuButton::new(name, &format!("/tpa {name}"), Icon::Player))
         .collect();
     if current > 1 {
         actions.push(command(
@@ -493,13 +493,13 @@ enum Action {
     Close,
 }
 
-struct Button {
+struct MenuButton {
     label: String,
     icon: Icon,
     action: Action,
 }
 
-impl Button {
+impl MenuButton {
     fn new(label: &str, line: &str, icon: Icon) -> Self {
         Self {
             label: label.to_owned(),
@@ -520,7 +520,7 @@ impl Button {
 struct Page {
     title: String,
     description: String,
-    buttons: Vec<Option<Button>>,
+    buttons: Vec<Option<MenuButton>>,
     main: bool,
 }
 
@@ -531,17 +531,17 @@ struct OpenMenu {
 
 static OPEN_MENUS: Mutex<Option<HashMap<u128, OpenMenu>>> = Mutex::new(None);
 
-fn command(label: &str, line: &str) -> Button {
+fn command(label: &str, line: &str) -> MenuButton {
     let icon = if label.starts_with("返回") || label.ends_with("一页") {
         Icon::Back
     } else {
         Icon::Action
     };
-    Button::new(label, line, icon)
+    MenuButton::new(label, line, icon)
 }
 
-fn submit(label: &str, usage: &str) -> Button {
-    Button {
+fn submit(label: &str, usage: &str) -> MenuButton {
+    MenuButton {
         label: label.to_owned(),
         icon: Icon::Action,
         action: Action::Prompt {
@@ -551,7 +551,7 @@ fn submit(label: &str, usage: &str) -> Button {
     }
 }
 
-fn submit_from(label: &str, usage: &str, back: &str) -> Button {
+fn submit_from(label: &str, usage: &str, back: &str) -> MenuButton {
     let mut button = submit(label, usage);
     if let Action::Prompt { back: previous, .. } = &mut button.action {
         *previous = Some(back.to_owned());
@@ -559,7 +559,7 @@ fn submit_from(label: &str, usage: &str, back: &str) -> Button {
     button
 }
 
-fn form(title: &str, description: &str, buttons: Vec<Button>) -> Page {
+fn form(title: &str, description: &str, buttons: Vec<MenuButton>) -> Page {
     Page {
         title: title.to_owned(),
         description: description.to_owned(),
@@ -568,12 +568,12 @@ fn form(title: &str, description: &str, buttons: Vec<Button>) -> Page {
     }
 }
 
-fn page(title: &str, description: &str, mut actions: Vec<Button>) -> Page {
+fn page(title: &str, description: &str, mut actions: Vec<MenuButton>) -> Page {
     actions.push(command("返回主菜单", "/menu"));
     form(title, description, actions)
 }
 
-fn entry(title: &str, description: &str, mut action: Button, back: &str) -> Page {
+fn entry(title: &str, description: &str, mut action: MenuButton, back: &str) -> Page {
     if let Action::Prompt { back: previous, .. } = &mut action.action {
         *previous = Some(back.to_owned());
     }
@@ -593,16 +593,16 @@ fn main_page(admin: bool) -> Page {
             .buttons
             .iter()
             .find(|(_, line)| *line == route)
-            .map(|(label, line)| Button::new(label, line, icon))
+            .map(|(label, line)| MenuButton::new(label, line, icon))
     };
     let mut buttons = vec![
-        Some(Button::unavailable("任务", Icon::Quest)),
+        Some(MenuButton::unavailable("任务", Icon::Quest)),
         configured("/menu teleport", Icon::Travel),
-        Some(Button::unavailable("商店", Icon::Shop)),
-        Some(Button::unavailable("组队", Icon::Team)),
-        Some(Button::unavailable("公会", Icon::Guild)),
-        Some(Button::unavailable("好友", Icon::Player)),
-        Some(Button::unavailable("排行", Icon::Rank)),
+        Some(MenuButton::unavailable("商店", Icon::Shop)),
+        Some(MenuButton::unavailable("组队", Icon::Team)),
+        Some(MenuButton::unavailable("公会", Icon::Guild)),
+        Some(MenuButton::unavailable("好友", Icon::Player)),
+        Some(MenuButton::unavailable("排行", Icon::Rank)),
         configured("/menu info", Icon::Settings),
     ];
     for (label, line) in &config.buttons {
@@ -612,15 +612,15 @@ fn main_page(admin: bool) -> Page {
             "/menu economy" => Icon::Money,
             _ => continue,
         };
-        buttons.push(Some(Button::new(label, line, icon)));
+        buttons.push(Some(MenuButton::new(label, line, icon)));
     }
-    buttons.push(Some(Button::new(
+    buttons.push(Some(MenuButton::new(
         "领取旅行时钟",
         "/menu clock",
         Icon::Clock,
     )));
     if admin {
-        buttons.push(Some(Button::new("管理工具", "/menu admin", Icon::Admin)));
+        buttons.push(Some(MenuButton::new("管理工具", "/menu admin", Icon::Admin)));
     }
     Page {
         title: config.title.clone(),
@@ -651,7 +651,7 @@ const TOOLBAR: [(Icon, usize, usize); 6] = [
     (Icon::Close, 53, 1),
 ];
 
-fn panel_title(title: &str, layout: u32, buttons: Option<&[Option<Button>]>) -> Text {
+fn panel_title(title: &str, layout: u32, buttons: Option<&[Option<MenuButton>]>) -> Text {
     let glyph = char::from_u32(0xE200 + layout).expect("panel variant");
     let mut layers = format!("{glyph}\u{e204}");
     if let Some(buttons) = buttons {
@@ -714,7 +714,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
     let mut stacks = vec![None; size];
     let mut actions = vec![None; size];
     let keys = ICON_KEYS.get().expect("menu icons registered");
-    let close = Button {
+    let close = MenuButton {
         label: "关闭菜单".to_owned(),
         icon: Icon::Close,
         action: Action::Close,
@@ -766,7 +766,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
         if let Some(slot) = slots.info {
             footer.push((
                 slot,
-                Button {
+                MenuButton {
                     label: "页面说明".to_owned(),
                     icon: Icon::Quest,
                     action: Action::PageInfo(page.description.clone()),
@@ -775,7 +775,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
         }
         if let Some((slot, (label, line))) = slots.back.zip(existing_back) {
             alias_slot = Some(slot);
-            footer.push((slot, Button::new(label, line, Icon::Back)));
+            footer.push((slot, MenuButton::new(label, line, Icon::Back)));
         }
     }
     let positions: Vec<_> = if art {
@@ -1002,8 +1002,8 @@ pub(crate) fn apply_style(host: &mut dyn ServerHost, admin: PlayerRef, name: &st
     }
 }
 
-fn style_button(label: &str, name: &str, icon: Icon, edit: Edit) -> Button {
-    Button {
+fn style_button(label: &str, name: &str, icon: Icon, edit: Edit) -> MenuButton {
+    MenuButton {
         label: label.to_owned(),
         icon,
         action: Action::EditStyle {
@@ -1031,7 +1031,7 @@ fn style_picker(host: &dyn ServerHost, requested: usize) -> Page {
         .iter()
         .skip((current - 1) * PAGE_SIZE)
         .take(PAGE_SIZE)
-        .map(|name| Button::new(name, &format!("/menu style_{name}"), Icon::Player))
+        .map(|name| MenuButton::new(name, &format!("/menu style_{name}"), Icon::Player))
         .collect();
     if current > 1 {
         actions.push(command("上一页", &format!("/menu styles_{}", current - 1)));
@@ -1080,7 +1080,7 @@ fn style_editor(name: &str) -> Page {
                 } else {
                     format!("{badge} · 预览")
                 };
-                Button::new(&label, &format!("/menu badge_{index}_{name}"), Icon::Quest)
+                MenuButton::new(&label, &format!("/menu badge_{index}_{name}"), Icon::Quest)
             })
             .chain([
                 submit_from(
@@ -1089,7 +1089,7 @@ fn style_editor(name: &str) -> Page {
                     &format!("/menu style_{name}"),
                 ),
                 style_button("清除称号", name, Icon::Close, Edit::Title(String::new())),
-                Button::new(
+                MenuButton::new(
                     "ID 颜色与渐变",
                     &format!("/menu palette_{name}"),
                     Icon::Settings,
@@ -1120,7 +1120,7 @@ fn style_editor(name: &str) -> Page {
     )
 }
 
-fn equipped_title_button(name: &str, current: &str) -> Button {
+fn equipped_title_button(name: &str, current: &str) -> MenuButton {
     let shown = if current.is_empty() {
         "无称号"
     } else {
@@ -1131,9 +1131,9 @@ fn equipped_title_button(name: &str, current: &str) -> Button {
         .iter()
         .position(|(badge, _)| *badge == current)
     {
-        Button::new(&label, &format!("/menu badge_{index}_{name}"), Icon::Quest)
+        MenuButton::new(&label, &format!("/menu badge_{index}_{name}"), Icon::Quest)
     } else {
-        Button {
+        MenuButton {
             label,
             icon: Icon::Rank,
             action: Action::ReadOnly,
@@ -1204,7 +1204,7 @@ fn destinations_page(host: &dyn ServerHost) -> Page {
         "",
         vec![
             command("主城广场", "/spawn"),
-            Button {
+            MenuButton {
                 label: label.to_owned(),
                 icon: Icon::Action,
                 action,
@@ -1255,7 +1255,7 @@ fn information_page(guide: bool) -> Page {
     if guide {
         // Append after the existing return button; none of the original slots move.
         info.buttons
-            .push(Some(Button::new("新手两步", "/menu guide", Icon::Action)));
+            .push(Some(MenuButton::new("新手两步", "/menu guide", Icon::Action)));
     }
     info
 }
@@ -1265,8 +1265,8 @@ fn starter_guide_page() -> Page {
         "新手两步",
         "先选目的地。找到安全落脚点后，再把它保存为家。",
         vec![
-            Button::new("1. 选择目的地", "/menu teleport", Icon::Travel),
-            Button::new("2. 打开我的家", "/menu homes", Icon::Home),
+            MenuButton::new("1. 选择目的地", "/menu teleport", Icon::Travel),
+            MenuButton::new("2. 打开我的家", "/menu homes", Icon::Home),
             command("返回服务器与设置", "/menu info"),
         ],
     )
@@ -1372,7 +1372,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             "管理工具",
             "此页操作需要管理员权限。",
             vec![
-                Button::new("玩家称号与 ID 样式", "/menu styles_1", Icon::Player),
+                MenuButton::new("玩家称号与 ID 样式", "/menu styles_1", Icon::Player),
                 command("将这里设为主城", "/menu spawn_set"),
                 command("将这里设为生存大陆", "/menu survival_set"),
                 command("增加玩家金币", "/menu eco_give"),
