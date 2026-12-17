@@ -596,7 +596,7 @@ fn main_page(admin: bool) -> Page {
             .map(|(label, line)| Button::new(label, line, icon))
     };
     let mut buttons = vec![
-        Some(Button::unavailable("任务", Icon::Quest)),
+        Some(Button::new("任务 · 青蘅渡", "/menu city", Icon::Quest)),
         configured("/menu teleport", Icon::Travel),
         Some(Button::unavailable("商店", Icon::Shop)),
         Some(Button::unavailable("组队", Icon::Team)),
@@ -1258,6 +1258,7 @@ fn information_page(guide: bool) -> Page {
             command("查看当前延迟", "/ping"),
             command("开启或关闭侧栏", "/sb"),
             command("中文指令帮助", "/help_cn"),
+            command("青蘅渡服务大厅", "/menu city"),
             command("世界与渡口", "/menu worlds"),
             command(
                 "预览个人变量",
@@ -1320,6 +1321,109 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             submit("确认删除", "/delhome <家名>"),
             "/menu homes",
         ),
+        "city" => form(
+            "青蘅渡 · 服务大厅",
+            "选择一位街坊，或翻开新客手册。",
+            vec![
+                Button::new("报信人 · 小满｜公告栏", "/menu board", Icon::Quest),
+                Button::new("船夫 · 江远｜传送码头", "/menu pier", Icon::Travel),
+                Button::new("引路人 · 阿蘅｜问路", "/menu ferry", Icon::Player),
+                Button::new("账房 · 沈掌柜｜金币与转账", "/menu economy", Icon::Money),
+                Button::new("驿丞 · 林舟｜安家驿站", "/menu inn", Icon::Home),
+                Button::new("初来乍到 · 新客手册", "/menu welcome", Icon::Settings),
+                command("返回主菜单", "/menu"),
+            ],
+        ),
+        "board" => {
+            let mut actions = Vec::new();
+            let mut note = |label: String, text: String| {
+                actions.push(Button {
+                    label,
+                    icon: Icon::Quest,
+                    action: Action::PageInfo(text),
+                })
+            };
+            match persistence::read(host, |s| s.notices.clone()) {
+                Ok(items) => {
+                    for (i, item) in items.iter().take(6).enumerate() {
+                        if let Some(t) = crate::city::notice(item) {
+                            note(
+                                format!(
+                                    "第 {} 号 · {}",
+                                    i + 1,
+                                    t.chars().take(14).collect::<String>()
+                                ),
+                                t,
+                            );
+                        }
+                    }
+                }
+                Err(_) => note("临时公告暂不可读".into(), "请稍后重新打开公告栏。".into()),
+            }
+            note("渡口告示 · 出行前".into(),"前往码头前，请先查看开放世界。青蘅渡访客入口与原主城广场分开管理，未开放时不会传送。".into());
+            note(
+                "旅人守则 · 建造与交易".into(),
+                "请保留公共道路与他人建筑。转账前当面核对玩家名与金额。管理员不会索要账号密码。"
+                    .into(),
+            );
+            note(
+                "雾港巡灯 · 故事预告".into(),
+                "薄雾漫过渡口，守灯人正在寻找失落的灯笼。活动尚未开始，开放时间以新公告为准。"
+                    .into(),
+            );
+            actions.push(command("查看开放世界", "/worlds list"));
+            actions.push(command("返回服务大厅", "/menu city"));
+            form("小满 · 渡口公告栏", "点选告示查看全文。", actions)
+        }
+        "pier" => form(
+            "江远 · 传送码头",
+            "选好目的地再出发。",
+            vec![
+                command("青蘅渡 · 访客入口", "/harbor"),
+                command("主城广场 · 原世界", "/spawn"),
+                command("生存大陆与玩家传送", "/menu teleport"),
+                command("活动世界 · 入口", "/worlds tp events"),
+                command("当前世界", "/worlds where"),
+                command("查看开放世界", "/worlds list"),
+                command("返回服务大厅", "/menu city"),
+            ],
+        ),
+        "inn" => form(
+            "林舟 · 安家驿站",
+            "先找到安全落脚处，再记录家的位置。",
+            vec![
+                command("我的家", "/menu homes"),
+                command("拜访朋友", "/menu player_teleport"),
+                command("领取旅行时钟", "/menu clock"),
+                command("前往传送码头", "/menu pier"),
+                command("返回服务大厅", "/menu city"),
+            ],
+        ),
+        "welcome" => form(
+            "新客手册 · 初到青蘅渡",
+            "按顺序熟悉渡口，也可以随时回来。",
+            vec![
+                command("一 · 查阅渡口告示", "/menu board"),
+                command("二 · 领取旅行时钟", "/menu clock"),
+                command("三 · 了解可去的世界", "/worlds list"),
+                command("四 · 到驿站学习安家", "/menu inn"),
+                command("五 · 了解转账与余额", "/menu economy"),
+                command("返回服务大厅", "/menu city"),
+            ],
+        ),
+        "cityadmin" if admin => form(
+            "主城管理",
+            "角色代号 guide、boat、herald、bank、warden",
+            vec![
+                submit("发布公告", "/citypost add <正文>"),
+                submit("撤下公告", "/citypost remove <序号>"),
+                submit("绑定村民 · 主手右键", "/citynpc bind <角色代号>"),
+                submit("查询角色", "/citynpc status <角色代号>"),
+                submit("解除绑定", "/citynpc clear <角色代号>"),
+                command("查看公告栏", "/menu board"),
+                command("返回管理工具", "/menu admin"),
+            ],
+        ),
         "worlds" => form(
             "世界与渡口",
             "传送前会检查目标世界和落点。",
@@ -1341,7 +1445,8 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
                 command("如何前往朋友身边", "/harborguide routes"),
                 command("查看青蘅渡状态", "/worlds info harbor"),
                 command("查看活动世界", "/worlds info events"),
-                command("返回世界与渡口", "/menu worlds"),
+                command("前往码头", "/menu pier"),
+                command("返回服务大厅", "/menu city"),
             ],
         ),
         "teleport" => destinations_page(host),
@@ -1407,6 +1512,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
                 command("增加玩家金币", "/menu eco_give"),
                 command("扣减玩家金币", "/menu eco_take"),
                 command("设定玩家余额", "/menu eco_set"),
+                command("主城与公告管理", "/menu cityadmin"),
             ],
         ),
         "spawn_set" if admin => entry(

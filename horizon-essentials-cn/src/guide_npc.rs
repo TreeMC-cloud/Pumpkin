@@ -12,11 +12,11 @@ pub(crate) struct Guide {
 }
 
 // Only one operator can arm a binding at a time. Never persist a pending click.
-static ARM: Mutex<Option<(u128, u16)>> = Mutex::new(None);
+static ARM: Mutex<Option<(u128, u16, &'static str)>> = Mutex::new(None);
 
 pub(crate) fn tick() {
     let mut arm = ARM.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, ticks)) = arm.as_mut() {
+    if let Some((_, ticks, _)) = arm.as_mut() {
         *ticks -= 1;
         if *ticks == 0 {
             *arm = None;
@@ -26,41 +26,55 @@ pub(crate) fn tick() {
 
 pub(crate) fn forget(id: u128) {
     let mut arm = ARM.lock().unwrap_or_else(|e| e.into_inner());
-    if arm.is_some_and(|(who, _)| who == id) {
+    if arm.is_some_and(|(who, _, _)| who == id) {
         *arm = None;
     }
 }
 
+fn assigned<'a>(s: &'a persistence::SavedState, role: &str) -> Option<&'a Guide> {
+    if role == "guide" {
+        s.guide.as_ref()
+    } else {
+        s.city_staff.get(role)
+    }
+}
 pub(crate) fn manage(
     host: &dyn ServerHost,
     p: PlayerRef,
     action: &str,
+    role: &str,
 ) -> Result<&'static str, String> {
     if !p.permission_level(host).is_some_and(|v| v >= 2) {
         return Err("需要管理员权限。".into());
     }
+    let &(role, _, _) = crate::city::ROLES
+        .iter()
+        .find(|r| r.0 == role)
+        .ok_or("角色可选 guide、boat、herald、bank、warden。")?;
+    let exists = persistence::read(host, |s| assigned(s, role).is_some())?;
     match action {
-        "bind" => {
-            if persistence::read(host, |s| s.guide.is_some())? {
-                return Ok("已有向导，请先用 /guide_npc clear 解除绑定。");
+        "bind" if !exists => {
+            let mut arm = ARM.lock().unwrap_or_else(|e| e.into_inner());
+            if arm.is_some_and(|(id, _, _)| id != p.uuid()) {
+                return Err("另一名管理员正在绑定，请稍候。".into());
             }
-            *ARM.lock().unwrap_or_else(|e| e.into_inner()) = Some((p.uuid(), 200));
-            Ok("请在 10 秒内用主手右键附近的村民。绑定后右键将打开路引。")
+            *arm = Some((p.uuid(), 200, role));
+            Ok("10 秒内主手右键附近村民进行绑定，绑定后将替代原交易交互。")
         }
+        "bind" => Err("该角色已有绑定，请先解除。".into()),
         "clear" => {
-            *ARM.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            forget(p.uuid());
             persistence::change(host, |s| {
-                s.guide = None;
-                Ok("已解除向导绑定，保留原实体。")
+                if role == "guide" {
+                    s.guide = None;
+                } else {
+                    s.city_staff.remove(role);
+                }
+                Ok("角色已解除绑定，村民仍保留。")
             })
         }
-        _ => persistence::read(host, |s| {
-            if s.guide.is_some() {
-                "已绑定向导，实体加载后在绑定点附近生效。"
-            } else {
-                "未绑定向导。用 /guide_npc bind 开始。"
-            }
-        }),
+        _ if exists => Ok("已绑定，请在原位置两格内与村民互动。"),
+        _ => Ok("该角色尚未绑定。"),
     }
 }
 
@@ -93,31 +107,48 @@ pub(crate) fn click(side: HostSide, e: &EntityInteractEvent<'_>) -> Option<Inter
         return None;
     }
     let uuid = format!("{:032x}", target.known_uuid(host)?);
-    let armed = ARM
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_some_and(|(id, _)| id == p.uuid());
-    if armed && p.permission_level(host).is_some_and(|v| v >= 2) {
-        forget(p.uuid());
+    let armed = *ARM.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((id, _, role)) = armed
+        && id == p.uuid()
+        && p.permission_level(host).is_some_and(|v| v >= 2)
+    {
+        forget(id);
         let msg = persistence::change(host, |s| {
-            if s.guide.is_some() {
-                return Err("已有向导，未替换。".into());
+            if assigned(s, role).is_some()
+                || s.guide
+                    .iter()
+                    .chain(s.city_staff.values())
+                    .any(|g| g.uuid == uuid)
+            {
+                return Err("角色或村民已被绑定，没有替换。".into());
             }
-            s.guide = Some(Guide {
+            let guide = Guide {
                 uuid,
                 dimension,
                 anchor,
-            });
-            Ok("向导已绑定。再次右键查看路引。".to_owned())
+            };
+            if role == "guide" {
+                s.guide = Some(guide);
+            } else {
+                s.city_staff.insert(role.to_owned(), guide);
+            }
+            Ok("角色绑定成功，右键可交谈。".to_owned())
         })
-        .unwrap_or_else(|err| err);
+        .unwrap_or_else(|e| e);
         let _ = p.tell(host, Text::literal(msg));
     } else {
-        let bound = persistence::read(host, |s| s.guide.clone()).ok()??;
-        if bound.uuid != uuid || bound.dimension != dimension || !near(bound.anchor, anchor, 2.0) {
-            return None;
-        }
-        menu::open(host, p, "ferry");
+        let dest = persistence::read(host, |s| {
+            crate::city::ROLES.iter().find_map(|&(id, _, _)| {
+                let g = assigned(s, id)?;
+                if g.uuid == uuid && g.dimension == dimension && near(g.anchor, anchor, 2.) {
+                    crate::city::route(id)
+                } else {
+                    None
+                }
+            })
+        })
+        .ok()??;
+        menu::open(host, p, dest);
     }
     Some(InteractionResult::Consume)
 }

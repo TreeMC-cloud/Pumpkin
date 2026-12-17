@@ -715,3 +715,67 @@ mod tests {
         assert!(!window.accepts([0.0, 63.0, 0.0]));
     }
 }
+
+// Explicit console-only commissioning. Never import, reset, publish or replace an occupied world.
+pub(crate) fn site(host: &mut dyn ServerHost, prepare: bool) -> Result<String, String> {
+    let (name, id) = NAMES[0];
+    let existing = persistence::read(host, |s| s.runtime_worlds.get(name).cloned())?;
+    let open = host.runtime_levels().is_open(id);
+    if !prepare {
+        return Ok(format!(
+            "青蘅渡 登记={} 开启={} 驻留={} 公开={} 入口={}",
+            existing.is_some(),
+            open,
+            host.level(id).is_some(),
+            existing.as_ref().is_some_and(|w| w.public),
+            existing.as_ref().is_some_and(|w| w.landing.is_some())
+        ));
+    }
+    if crate::harbor_writer::locked()
+        || pending(&OPENING, id)
+        || is_closing(id)
+        || !host.players().server_players().is_empty()
+    {
+        return Err("有玩家在线或世界正在切换。".into());
+    }
+    if existing.is_none() {
+        if open || host.level(id).is_some() {
+            return Err("检测到未登记世界，未接管。".into());
+        }
+        persistence::change(host, |s| {
+            if s.runtime_worlds.contains_key(name) {
+                return Err("已有登记。".into());
+            }
+            s.runtime_worlds.insert(
+                name.into(),
+                WorldRecord {
+                    dimension_type: TYPE.into(),
+                    generator: Generator::Flat,
+                    seed: 20261218,
+                    auto_open: false,
+                    public: false,
+                    landing: None,
+                },
+            );
+            Ok(())
+        })?;
+    }
+    let record = get(host, name)?;
+    if record.public
+        || record.landing.is_some()
+        || !matches!(record.generator, Generator::Flat)
+        || record.seed != 20261218
+    {
+        return Err("非本次私有平地，未修改。".into());
+    }
+    if !open {
+        let level = record.level().ok_or("维度类型不匹配。")?;
+        let expected = host
+            .runtime_levels()
+            .open(id, level)
+            .map_err(|e| format!("加载未受理 {e:?}"))?;
+        begin(&OPENING, id, Some(expected));
+    }
+    edit(host, name, |w| w.auto_open = true)?;
+    Ok("私有青蘅渡已申请加载，需用 citysite status 复核。".into())
+}

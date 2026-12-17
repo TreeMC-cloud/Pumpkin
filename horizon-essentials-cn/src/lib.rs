@@ -12,6 +12,7 @@ mod nameplates;
 mod sidebar_art;
 mod sidebar_profile;
 
+mod city;
 mod guide_npc;
 mod harbor_guide;
 mod persistence;
@@ -217,6 +218,15 @@ impl Hooks for Mod {
             mod_api::Command::op("setspawn", 2),
             mod_api::Command::new("survival"),
             mod_api::Command::op("setsurvival", 2),
+            mod_api::Command::new("city"),
+            mod_api::Command::new("board"),
+            mod_api::Command::op("citypost add <body:text>", 2),
+            mod_api::Command::op("citypost remove <number:integer>", 2),
+            mod_api::Command::op("citysite prepare", 4),
+            mod_api::Command::op("citysite status", 4),
+            mod_api::Command::op("citynpc bind <role:word>", 2),
+            mod_api::Command::op("citynpc clear <role:word>", 2),
+            mod_api::Command::op("citynpc status <role:word>", 2),
             mod_api::Command::op("guide_npc bind", 2),
             mod_api::Command::op("guide_npc clear", 2),
             mod_api::Command::op("guide_npc status", 2),
@@ -436,14 +446,66 @@ impl Hooks for Mod {
             _ => None,
         };
         match cmd {
-            "guide_npc" => {
+            "city" | "board" => {
+                if let Some(p) = sender_player {
+                    menu::open(host, p, cmd);
+                }
+                return mod_api::Flow::Cancel;
+            }
+            "citysite" => {
+                if matches!(event.source, mod_api::CommandSource::Console { .. }) {
+                    let prepare = event
+                        .command
+                        .literals
+                        .get(1)
+                        .is_some_and(|s| s == "prepare");
+                    let message = runtime_worlds::site(host, prepare).unwrap_or_else(|e| e);
+                    reply_to(host, None, &message);
+                }
+                return mod_api::Flow::Cancel;
+            }
+            "citypost" => {
+                if let Some(p) = sender_player
+                    && p.permission_level(host).is_some_and(|v| v >= 2)
+                {
+                    let reply = persistence::change(host, |s| {
+                        match (
+                            event.command.literals.get(1).map(String::as_str),
+                            event.command.argument("body"),
+                            event.command.argument("number"),
+                        ) {
+                            (Some("add"), Some(mod_api::CommandArgumentValue::String(t)), _) => {
+                                city::post(&mut s.notices, t)?
+                            }
+                            (
+                                Some("remove"),
+                                _,
+                                Some(mod_api::CommandArgumentValue::Integer(i)),
+                            ) if *i > 0 && (*i as usize) <= s.notices.len() => {
+                                s.notices.remove(*i as usize - 1);
+                            }
+                            _ => return Err("请核对公告内容或序号。".into()),
+                        }
+                        Ok("公告栏已更新。".to_owned())
+                    })
+                    .unwrap_or_else(|e| e);
+                    reply_to(host, Some(p), &reply);
+                }
+                return mod_api::Flow::Cancel;
+            }
+            "guide_npc" | "citynpc" => {
                 if let Some(p) = sender_player {
                     let op = event
                         .command
                         .literals
                         .get(1)
                         .map_or("status", String::as_str);
-                    let result = guide_npc::manage(host, p, op)
+                    let role = match event.command.argument("role") {
+                        Some(mod_api::CommandArgumentValue::String(r)) => r.as_str(),
+                        _ if cmd == "guide_npc" => "guide",
+                        _ => "",
+                    };
+                    let result = guide_npc::manage(host, p, op, role)
                         .map(str::to_owned)
                         .unwrap_or_else(|e| e);
                     reply_to(host, Some(p), &result);
@@ -708,6 +770,7 @@ fn run_player_command<'a>(
         }
         "help_cn" => concat!(
             "§e=== Horizon 中文基础指令 ===\n",
+            "§a/city §7青蘅渡服务大厅 · §a/board §7公告栏\n",
             "§a/menu §7- 打开中文功能菜单\n",
             "§a/ping §7- 查看实时延迟 | §a/serverinfo §7- 服务器信息\n",
             "§a/spawn §7- 回主城 | §a/setspawn §7- 设主城(OP)\n",

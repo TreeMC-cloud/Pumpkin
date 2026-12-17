@@ -15,6 +15,10 @@ pub(crate) struct SavedPos {
 pub(crate) struct SavedState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) guide: Option<crate::guide_npc::Guide>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) city_staff: HashMap<String, crate::guide_npc::Guide>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) notices: Vec<String>,
     pub(crate) homes: HashMap<u128, HashMap<String, SavedPos>>,
     pub(crate) spawn: Option<SavedPos>,
     pub(crate) survival: Option<SavedPos>,
