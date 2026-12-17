@@ -137,7 +137,7 @@ mod tests {
         assert_eq!(classify("minecraft:oak_planks[bogus=true]"), Cell::Other);
     }
 }
-pub(super) fn within_border(pos: [f64; 3], [min_x, min_z, max_x, max_z]: [f64; 4]) -> bool {
+pub(crate) fn within_border(pos: [f64; 3], [min_x, min_z, max_x, max_z]: [f64; 4]) -> bool {
     if ![min_x, min_z, max_x, max_z, pos[0], pos[2]]
         .iter()
         .all(|v| v.is_finite())

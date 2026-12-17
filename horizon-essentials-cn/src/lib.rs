@@ -415,7 +415,18 @@ impl Hooks for Mod {
         event: &mut mod_api::BlockIgniteEvent<'_>,
     ) -> mod_api::Flow {
         protection::deny(protection::protected(
-            &event.dimension.to_string(),
+            match &event.dimension {
+                mod_api::LevelDimension::Overworld => protection::LAND,
+                mod_api::LevelDimension::Custom(key)
+                    if mod_api::LevelKey::try_from(protection::CITY.to_owned())
+                        .ok()
+                        .as_ref()
+                        == Some(key) =>
+                {
+                    protection::CITY
+                }
+                _ => return mod_api::Flow::Continue,
+            },
             [event.pos.x, event.pos.y, event.pos.z],
         ))
     }
