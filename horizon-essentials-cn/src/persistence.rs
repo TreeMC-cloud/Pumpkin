@@ -22,6 +22,8 @@ pub(crate) struct SavedState {
     pub(crate) homes: HashMap<u128, HashMap<String, SavedPos>>,
     pub(crate) spawn: Option<SavedPos>,
     pub(crate) survival: Option<SavedPos>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) harbor_visits: HashMap<u128, u8>,
     pub(crate) balances: HashMap<u128, i64>,
     pub(crate) sidebar_hidden: HashSet<u128>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]

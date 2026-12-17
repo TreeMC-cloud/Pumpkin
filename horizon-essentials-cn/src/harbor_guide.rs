@@ -11,7 +11,7 @@ pub(crate) fn page(topic: Option<&str>) -> Option<&'static str> {
             "【去哪里】\n/menu teleport 里可选主城广场、生存大陆或玩家传送。主城广场不是新渡口。\n生存大陆提示未设置时，请返回菜单选其他去处；不必反复点。\n要去朋友身边，用 /tpa 玩家名，请对方确认。",
         ),
         Some("locals") => Some(
-            "【渡渡鸟 · 港务簿】\n这页是文字路引，不是地图上的 NPC。实体向导须由管理员绑定村民，委托暂未开放。\n要找现在能去的地方，请打开 /menu teleport。",
+            "【渡渡鸟 · 港务簿】\n用 /harbor 前往渡渡鸟主城，主手右键拜访五位街坊，集齐印章可获聊天称号「渡口熟客」。",
         ),
         _ => None,
     }
@@ -46,10 +46,10 @@ mod tests {
         }
     }
     #[test]
-    fn marked_as_handbook_not_npc() {
+    fn explains_visits() {
         let t = page(Some("locals")).unwrap();
-        assert!(t.contains("不是地图上的 NPC"));
-        assert!(t.contains("暂未开放"));
+        assert!(t.contains("/harbor"));
+        assert!(t.contains("渡口熟客"));
     }
     #[test]
     fn fail_closed_harbor_and_survival() {

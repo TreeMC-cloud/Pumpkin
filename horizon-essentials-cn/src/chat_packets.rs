@@ -104,14 +104,27 @@ pub(crate) fn remember(host: &dyn ServerHost, event: &ServerChatEvent<'_>) {
         Some("minecraft:overworld") => ("⛰", "主世界", "#79C88A"),
         Some("minecraft:the_nether") => ("♨", "下界", "#EB876F"),
         Some("minecraft:the_end") => ("☄", "末地", "#BEA3EC"),
+        Some(crate::protection::CITY) => ("⚓", "渡渡鸟", "#67CEC8"),
         _ => ("◇", "其他世界", "gray"),
     };
     let prefix = Text::literal("")
         .append(colored(format!("{symbol} "), "white"))
         .append(colored(format!("[{world}] "), color));
+    let earned = style.title.is_empty()
+        && crate::persistence::read(host, |s| {
+            s.harbor_visits
+                .get(&event.player)
+                .is_some_and(|m| crate::city::complete(*m))
+        })
+        .unwrap_or(false);
+    let title = if earned {
+        crate::city::REGULAR
+    } else {
+        style.title.as_str()
+    };
     let sender_name = |graphics| {
         let mut prefix = prefix.clone();
-        if let Some(title) = crate::chat_style::title_prefix(&style.title, graphics) {
+        if let Some(title) = crate::chat_style::title_prefix(title, graphics) {
             prefix = prefix.append(title);
         }
         host.text_to_nbt(&prefix.append(name.clone()))

@@ -137,17 +137,34 @@ pub(crate) fn click(side: HostSide, e: &EntityInteractEvent<'_>) -> Option<Inter
         .unwrap_or_else(|e| e);
         let _ = p.tell(host, Text::literal(msg));
     } else {
-        let dest = persistence::read(host, |s| {
-            crate::city::ROLES.iter().find_map(|&(id, _, _)| {
+        let (dest, role, name, mask) = persistence::read(host, |s| {
+            crate::city::ROLES.iter().find_map(|&(id, name, _)| {
                 let g = assigned(s, id)?;
                 if g.uuid == uuid && g.dimension == dimension && near(g.anchor, anchor, 2.) {
-                    crate::city::route(id)
+                    Some((
+                        crate::city::route(id)?,
+                        id,
+                        name,
+                        s.harbor_visits.get(&p.uuid()).copied().unwrap_or_default(),
+                    ))
                 } else {
                     None
                 }
             })
         })
         .ok()??;
+        if dimension == crate::protection::CITY && crate::city::visit(mask, role).is_some() {
+            let result = persistence::change(host, |s| {
+                let current = s.harbor_visits.entry(p.uuid()).or_default();
+                *current = crate::city::visit(*current, role)
+                    .ok_or_else(|| "已拜访这位街坊。".to_owned())?;
+                Ok(format!(
+                    "{name} 已在路引上盖章。{}",
+                    crate::city::progress(*current)
+                ))
+            });
+            let _ = p.tell(host, Text::literal(result.unwrap_or_else(|e| e)));
+        }
         menu::open(host, p, dest);
     }
     Some(InteractionResult::Consume)

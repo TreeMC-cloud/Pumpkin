@@ -30,9 +30,69 @@ pub(crate) fn post(items: &mut Vec<String>, text: &str) -> Result<(), String> {
     items.insert(0, msg);
     Ok(())
 }
+// Persisted role bits must not depend on the order of the menu.
+pub(crate) const REGULAR: &str = "渡口熟客";
+const ALL: u8 = 31;
+
+pub(crate) fn visit(mask: u8, role: &str) -> Option<u8> {
+    let bit = match role {
+        "guide" => 1,
+        "boat" => 2,
+        "herald" => 4,
+        "bank" => 8,
+        "warden" => 16,
+        _ => return None,
+    };
+    (mask & bit == 0).then_some(mask | bit)
+}
+
+pub(crate) fn complete(mask: u8) -> bool {
+    mask & ALL == ALL
+}
+
+pub(crate) fn progress(mask: u8) -> String {
+    let remaining = ROLES
+        .iter()
+        .filter_map(|&(role, name, _)| visit(mask, role).map(|_| name))
+        .collect::<Vec<_>>();
+    if remaining.is_empty() {
+        format!("【街坊初识 5/5】已解锁聊天称号「{REGULAR}」。已有自定义称号时优先显示原称号。")
+    } else {
+        format!(
+            "【街坊初识 {}/5】还未拜访：{}。",
+            5 - remaining.len(),
+            remaining.join("、")
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_order_unlocks_once() {
+        fn paths(mask: u8) -> usize {
+            if complete(mask) {
+                assert!(ROLES.iter().all(|r| visit(mask, r.0).is_none()));
+                assert!(progress(mask).contains(REGULAR));
+                return 1;
+            }
+            assert!(!progress(mask).contains(REGULAR));
+            ROLES
+                .iter()
+                .filter_map(|r| {
+                    visit(mask, r.0).map(|next| {
+                        assert_eq!(visit(next, r.0), None);
+                        assert!(!progress(next).contains(r.1));
+                        paths(next)
+                    })
+                })
+                .sum()
+        }
+        assert_eq!(paths(0), 120);
+        assert_eq!(visit(0, "admin"), None);
+        assert!(!complete(0x80));
+    }
     #[test]
     fn roles_are_fixed() {
         for (id, _, dest) in ROLES {

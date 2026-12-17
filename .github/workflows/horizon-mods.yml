@@ -51,6 +51,12 @@ jobs:
           rustup run "$HORIZON_RUST" rustc -vV | tee "$RUNNER_TEMP/horizon-rustc-version"
           grep -Fqx "release: $HORIZON_RUST" "$RUNNER_TEMP/horizon-rustc-version"
           echo "fingerprint=$(sha256sum "$RUNNER_TEMP/horizon-rustc-version" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Check harbor quest and handbook
+        run: |
+          for module in city harbor_guide; do
+            rustup run "$HORIZON_RUST" rustc --edition 2024 --test "horizon-essentials-cn/src/$module.rs" -o "$RUNNER_TEMP/$module"
+            "$RUNNER_TEMP/$module"
+          done
       - uses: actions/cache@v4
         id: cache-cli
         with:

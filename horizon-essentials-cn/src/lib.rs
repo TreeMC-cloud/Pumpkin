@@ -647,9 +647,7 @@ impl Hooks for Mod {
                 // This book has no world effects or sessions. Never fall back to broadcast.
                 if let Some(player) = sender_player {
                     let topic = event.command.literals.get(1).map(String::as_str);
-                    if let Some(text) = harbor_guide::page(topic) {
-                        let _ = player.tell(host, mod_api::Text::literal(text));
-                    }
+                    show_handbook(host, player, topic);
                 }
                 return mod_api::Flow::Cancel;
             }
@@ -822,6 +820,30 @@ fn uuid_is_op(host: &dyn mod_api::ServerHost, uuid: u128) -> bool {
         .is_some_and(|level| level >= 2)
 }
 
+fn show_handbook(
+    host: &mut dyn mod_api::ServerHost,
+    player: mod_api::PlayerRef,
+    topic: Option<&str>,
+) {
+    if let Some(page) = harbor_guide::page(topic) {
+        let mut text = page.to_owned();
+        if topic == Some("locals") {
+            let progress = persistence::read(host, |s| {
+                city::progress(
+                    s.harbor_visits
+                        .get(&player.uuid())
+                        .copied()
+                        .unwrap_or_default(),
+                )
+            })
+            .unwrap_or_else(|e| e);
+            text.push('\n');
+            text.push_str(&progress);
+        }
+        let _ = player.tell(host, mod_api::Text::literal(text));
+    }
+}
+
 fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerRef, line: &str) {
     let mut parts = line.trim_start_matches('/').splitn(2, ' ');
     let Some(command) = parts.next() else { return };
@@ -841,9 +863,7 @@ fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerR
         return;
     }
     if command == "harborguide" {
-        if let Some(text) = harbor_guide::page(value) {
-            let _ = player.tell(host, mod_api::Text::literal(text));
-        }
+        show_handbook(host, player, value);
         return;
     }
     if matches!(command, "setspawn" | "setsurvival")
