@@ -1343,7 +1343,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
                     action: Action::PageInfo(text),
                 })
             };
-            match persistence::read(host, |s| s.notices.clone()) {
+            match crate::persistence::read(host, |s| s.notices.clone()) {
                 Ok(items) => {
                     for (i, item) in items.iter().take(6).enumerate() {
                         if let Some(t) = crate::city::notice(item) {
