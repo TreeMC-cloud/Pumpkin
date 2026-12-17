@@ -1,0 +1,65 @@
+name: Horizon e79538f SDK ABI preflight only
+on:
+  push:
+    branches: [horizon-upstream-26-3-win-e79538f]
+    paths: ['.github/workflows/horizon-e79538f-abi-preflight.yml']
+permissions:
+  contents: read
+concurrency:
+  group: horizon-e79538f-abi-preflight
+  cancel-in-progress: false
+env:
+  SOURCE_COMMIT: 'e79538f24f2090d38f51b25ac5e86c222c6bf562'
+  HORIZON_TELEMETRY_URL: 'off'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  abi-helper:
+    if: github.repository == 'TreeMC-cloud/Pumpkin' && github.ref == 'refs/heads/horizon-upstream-26-3-win-e79538f'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - name: Check out exact public upstream
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: horizon-rust/horizon
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: '1.99.1'
+      - name: Build only the official SDK stage tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(tr -d '\r\n' < tools/ci/rust-version)" = '1.99.1'
+          python -c 'import json; assert json.load(open("research-lock.json"))["minecraft"]["version"] == "26.3"'
+          rustc -vV | grep -F 'host: x86_64-pc-windows-msvc'
+          cargo build --locked -p horizon-stage --bin horizon-stage
+      - name: Export and check exact-source surface and ABI table
+        shell: bash
+        run: |
+          set -euo pipefail
+          out='abi-preflight'
+          mkdir -p "$out"
+          cp target/debug/horizon-stage.exe "$out/"
+          python tools/check_pe_arch.py x64 "$out/horizon-stage.exe"
+          "$out/horizon-stage.exe" surface "$(pwd -W)" "$out/surface.json" --calls "$out/calls.json"
+          test -s "$out/surface.json"
+          test -s "$out/calls.json"
+          python -c 'import json,sys; assert all(isinstance(json.load(open(p,encoding="utf-8")),dict) for p in sys.argv[1:])' "$out/surface.json" "$out/calls.json"
+          cp LICENSE "$out/LICENSE"
+          if [ -f THIRD_PARTY_NOTICES.md ]; then cp THIRD_PARTY_NOTICES.md "$out/"; fi
+          {
+            printf 'upstream=%s\n' "$SOURCE_COMMIT"
+            printf '%s\n' 'game=26.3' 'rust=1.99.1' 'purpose=offline-sdk-surface-check'
+            printf 'run=https://github.com/%s/actions/runs/%s\n' "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } > "$out/BUILD-INFO.txt"
+          (cd "$out" && sha256sum horizon-stage.exe surface.json calls.json LICENSE BUILD-INFO.txt > SHA256SUMS && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: horizon-e79538f-abi-preflight-x64
+          path: abi-preflight/
+          if-no-files-found: error
+          retention-days: 3
