@@ -1,9 +1,9 @@
-//! Opt-in, single-job Harbor writer. The RuntimeLevels manager owns the dimension.
+//! Compatibility mode: resident-chunk survey only; RuntimeLevels owns the dimension.
 mod plan;
 
 use mod_api::{
     BlockEdit, BlockRun, BlockState, ChunkRequestTicket, ChunkTicketState, ConfigFileError,
-    ConfigPath, HostBlockStates, LevelRef, PlayerRef, Registrar, ServerHost, StatePredicate,
+    ConfigPath, HostBlockStates, LevelRef, PlayerRef, ServerHost, StatePredicate,
     TicketController,
 };
 use plan::{Bounds, Chunk, Cursor, Entry, Loader, Plan, Pos, Stage, WORLD, World};
@@ -15,6 +15,8 @@ use std::sync::{
 
 const MANIFEST: &str = "harbor-build/manifest.tsv";
 const CHECKPOINT: &str = "harbor-build-checkpoint-v1.json";
+const NO_BUILD_TICKETS: &str =
+    "当前服务端不支持施工票，已禁用施工、旱版勘测与历史复核；仅支持湿版只读勘测。";
 const SURVEY_BUDGET: usize = 96;
 const EDIT_BUDGET: usize = 24;
 const WET_BLOCKED: &str =
@@ -93,8 +95,10 @@ struct Job {
     note: Note,
 }
 
-pub(crate) fn register(registrar: &mut dyn Registrar) {
-    let _ = TICKETS.set(registrar.register_ticket_controller("harbor_build", false));
+// Intentionally not registered on 7ec3f5b: its WASM handle encoding can trap in Load.
+// Keep ticket availability fail-closed independently of command registration.
+fn ticketed_writes_available() -> bool {
+    TICKETS.get().is_some()
 }
 
 pub(crate) fn locked() -> bool {
@@ -199,6 +203,9 @@ fn run_command(
     hash: Option<&str>,
     origin: Option<Pos>,
 ) -> Result<String, String> {
+    if matches!(action, "apply" | "review") && !ticketed_writes_available() {
+        return Err(NO_BUILD_TICKETS.into());
+    }
     let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     match action {
         "status" => {
@@ -267,6 +274,9 @@ fn run_command(
             // The digest-checked v1 profile always has a nonempty water phase. Classify
             // from the vetted manifest even before we read all ten phase files.
             let read_only_survey = loader.has_water_phase();
+            if !read_only_survey && !ticketed_writes_available() {
+                return Err(NO_BUILD_TICKETS.into());
+            }
             let mut note = Note {
                 version: 1,
                 world: WORLD.into(),
@@ -354,6 +364,11 @@ fn run_command(
             Ok("已受理；仅在目标世界的真实 tick 内按阶段写入。".into())
         }
         "stop" => {
+            if !ticketed_writes_available()
+                && active.as_ref().is_some_and(|job| !job.read_only_survey)
+            {
+                return Err(NO_BUILD_TICKETS.into());
+            }
             let job = active.take().ok_or("没有活跃施工。")?;
             let read_only = job.read_only_survey;
             abort(host, job, "管理员叫停");
@@ -377,7 +392,7 @@ fn run_command(
             record(host, &mut n)?;
             Ok("已记录管理员对历史施工的验收；它不能授权当前入口发布。".into())
         }
-        _ => Err("支持 status/survey/apply/stop/review。".into()),
+        _ => Err("支持 status/survey/stop。".into()),
     }
 }
 

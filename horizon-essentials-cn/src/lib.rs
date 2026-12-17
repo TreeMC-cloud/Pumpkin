@@ -188,7 +188,7 @@ pub struct Mod;
 impl Hooks for Mod {
     fn register(&self, registrar: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
         menu::register_clock(registrar);
-        harbor_writer::register(registrar);
+        // The pinned host cannot register the optional Harbor build ticket controller.
     }
 
     fn register_commands(
@@ -217,9 +217,7 @@ impl Hooks for Mod {
                 "harborbuild survey <x:integer> <y:integer> <z:integer> <sha:word>",
                 2,
             ),
-            mod_api::Command::op("harborbuild apply <sha:word>", 2),
             mod_api::Command::op("harborbuild stop", 2),
-            mod_api::Command::op("harborbuild review <sha:word>", 2),
             mod_api::Command::new("worlds"),
             mod_api::Command::new("worlds list"),
             mod_api::Command::new("worlds where"),
