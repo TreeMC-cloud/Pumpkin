@@ -1,0 +1,130 @@
+name: Build Horizon 26.3 upstream Windows x64
+on:
+  push:
+    branches: [horizon-upstream-26-3-win-e79538f]
+    paths: ['.github/workflows/horizon-upstream-26-3-win.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: horizon-upstream-26-3-win-e79538f
+  cancel-in-progress: false
+
+env:
+  SOURCE_COMMIT: 'e79538f24f2090d38f51b25ac5e86c222c6bf562'
+  HORIZON_VERSION: 'nightly-2026-12-17-e79538f'
+  HORIZON_NIGHTLY: '2026-12-17 e79538f'
+
+jobs:
+  wasm-std:
+    if: github.repository == 'TreeMC-cloud/Pumpkin' && github.ref == 'refs/heads/horizon-upstream-26-3-win-e79538f'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Check out public Horizon upstream
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: horizon-rust/horizon
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: '1.99.1'
+          targets: wasm32-unknown-unknown
+      - name: Build the matching WASM standard library
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(cat tools/ci/rust-version)" = "1.99.1"
+          python3 -c 'import json; assert json.load(open("research-lock.json"))["minecraft"]["version"] == "26.3"'
+          mkdir -p wasm-std
+          cargo run --locked -p cargo-horizon-mod -- wasm-std wasm-std/horizon-wasm-std.wasm
+          test -s wasm-std/horizon-wasm-std.wasm
+          printf '%s\n' "$SOURCE_COMMIT" > wasm-std/source-commit.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: exact-wasm-std-e79538f
+          path: wasm-std/
+          retention-days: 3
+          if-no-files-found: error
+
+  windows:
+    if: github.repository == 'TreeMC-cloud/Pumpkin' && github.ref == 'refs/heads/horizon-upstream-26-3-win-e79538f'
+    needs: wasm-std
+    runs-on: windows-latest
+    timeout-minutes: 110
+    env:
+      RUSTFLAGS: '-C target-feature=+crt-static'
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out public Horizon upstream
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: horizon-rust/horizon
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: '1.99.1'
+      - name: Validate version pin and build native Windows x64
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(cat tools/ci/rust-version | tr -d '\r')" = "1.99.1"
+          python -c 'import json; assert json.load(open("research-lock.json"))["minecraft"]["version"] == "26.3"'
+          rustc -vV | grep -F 'host: x86_64-pc-windows-msvc'
+          cargo build --release --locked -p horizon-official --bin horizon-official -p horizon-ctl --bin horizon-ctl -p horizon-prepare --bin horizon-prepare -p horizon-server --bin horizon-server
+          cp target/release/horizon-official.exe target/release/horizon-client.exe
+          python tools/check_pe_arch.py x64 target/release/horizon-client.exe target/release/horizon-server.exe target/release/horizon-prepare.exe target/release/horizon-ctl.exe
+          python tools/check_imports.py target/release/horizon-client.exe target/release/horizon-server.exe target/release/horizon-prepare.exe target/release/horizon-ctl.exe
+          target/release/horizon-client.exe --version | tee engine-version.txt
+          grep -F e79538f engine-version.txt
+          target/release/horizon-server.exe --version | tee host-version.txt
+          target/release/horizon-prepare.exe --version | tee prepare-version.txt
+          target/release/horizon-ctl.exe --version | tee ctl-version.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: exact-wasm-std-e79538f
+          path: runner-wasm-std
+      - name: Package public-source runtime and verify archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat runner-wasm-std/source-commit.txt)" = "$SOURCE_COMMIT"
+          test -s runner-wasm-std/horizon-wasm-std.wasm
+          mkdir -p output/runtime
+          for program in horizon-client horizon-server horizon-prepare horizon-ctl; do cp "target/release/$program.exe" output/runtime/; done
+          cp runner-wasm-std/horizon-wasm-std.wasm output/runtime/
+          cp -r LICENSE LICENSES output/runtime/
+          if [[ -f THIRD_PARTY_NOTICES.md ]]; then cp THIRD_PARTY_NOTICES.md output/runtime/; fi
+          cp research-lock.json engine-version.txt host-version.txt prepare-version.txt ctl-version.txt output/runtime/
+          {
+            printf 'upstream=%s\n' "$SOURCE_COMMIT"
+            printf 'contains-commit=%s\n' 'c548d6bcf692916d5f1511a1e859e3f647be5cfc'
+            printf 'source=https://github.com/horizon-rust/horizon/tree/%s\n' "$SOURCE_COMMIT"
+            printf 'build=https://github.com/%s/actions/runs/%s\n' "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf '%s\n' 'game=26.3' 'target=x86_64-pc-windows-msvc' 'sdk=NOT_INCLUDED' 'release_signature=NOT_OFFICIAL' 'mojang_assets=NOT_INCLUDED' 'java_exporters=NOT_INCLUDED'
+            printf '%s\n' 'Requires separately prepared Java 26.3 data. Headless wrapper uses the sibling horizon-client.exe as on official Windows distributions.'
+          } > output/runtime/BUILD-INFO.txt
+          cd output/runtime
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > ../FILE-SHA256SUMS.txt
+          cp ../FILE-SHA256SUMS.txt .
+          cd ..
+          zip_name='horizon-26.3-e79538f-windows-x64-runtime.zip'
+          7z a -tzip "$zip_name" runtime > /dev/null
+          7z t "$zip_name"
+          sha256sum "$zip_name" > "$zip_name.sha256"
+          sha256sum --check "$zip_name.sha256"
+          7z l "$zip_name" > archive-file-list.txt
+          cat "$zip_name.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: horizon-26.3-e79538f-windows-x64-runtime
+          path: |
+            output/horizon-26.3-e79538f-windows-x64-runtime.zip
+            output/horizon-26.3-e79538f-windows-x64-runtime.zip.sha256
+            output/archive-file-list.txt
+          retention-days: 3
+          if-no-files-found: error

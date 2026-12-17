@@ -1,0 +1,3 @@
+# Horizon 26.3 Windows x64 isolated build
+
+Pin: e79538f24f2090d38f51b25ac5e86c222c6bf562. Uses only public upstream source on standard GitHub-hosted runners. Engine is the Windows horizon-client fallback used by horizon-server. This is a CI-built, unsigned runtime candidate, not an official signed package. A Mojang JAR, game data, export cache, mods, and server state are intentionally excluded. Prepare data separately under the official instructions. The same-commit WASM standard library is not a mod SDK; do not use an older SDK to validate plugin compatibility. Exact corresponding source: https://github.com/horizon-rust/horizon/tree/e79538f24f2090d38f51b25ac5e86c222c6bf562. The public workflow records the build recipe.
