@@ -13,6 +13,8 @@ pub(crate) struct SavedPos {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct SavedState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) guide: Option<crate::guide_npc::Guide>,
     pub(crate) homes: HashMap<u128, HashMap<String, SavedPos>>,
     pub(crate) spawn: Option<SavedPos>,
     pub(crate) survival: Option<SavedPos>,

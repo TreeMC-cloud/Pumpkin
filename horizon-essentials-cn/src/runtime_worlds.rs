@@ -1,4 +1,6 @@
 //! Essentials-owned persistent runtime dimensions. No direct world file edits and no delete/reset.
+#[path = "landing_pad.rs"]
+mod landing_pad;
 use crate::persistence::{self, SavedPos};
 use mod_api::{LevelRef, PlayerRef, RuntimeGenerator, RuntimeLevel, ServerHost};
 use serde::{Deserialize, Serialize};
@@ -293,6 +295,37 @@ fn edit<T>(
     })
 }
 
+// No handle/decision is cached across commands, reconnects, world changes or server restarts.
+fn verified_landing_now(host: &mut dyn ServerHost, id: &'static str, p: [f64; 3]) -> bool {
+    let Some(level) = host.level(id) else {
+        return false;
+    };
+    if !host.runtime_levels().is_open(id) || pending(&OPENING, id) || is_closing(id) {
+        return false;
+    }
+    if !level
+        .world_border(host)
+        .is_some_and(|b| landing_pad::within_border(p, b))
+    {
+        return false;
+    }
+    let mut last_resident = None;
+    let good = landing_pad::accepts(p, |cell| {
+        let chunk = [cell[0].div_euclid(16), cell[2].div_euclid(16)];
+        if last_resident != Some(chunk) {
+            host.chunk(level, chunk)?;
+            last_resident = Some(chunk);
+        }
+        let state = level.block_state(host, cell)?;
+        let name = host.block_state_string(state)?;
+        Some(landing_pad::classify(&name))
+    });
+    good && host.level(id) == Some(level) && host.runtime_levels().is_open(id)
+}
+fn current_public_approval(host: &dyn ServerHost, name: &str) -> bool {
+    name != "harbor" || crate::harbor_writer::ready_for_publication(host)
+}
+
 pub(crate) fn private_flat_harbor(host: &mut dyn ServerHost) -> Result<bool, String> {
     let record = match persistence::read(host, |data| data.runtime_worlds.get("harbor").cloned())? {
         Some(record) => record,
@@ -343,9 +376,10 @@ fn run(
                 continue;
             };
             let open = host.runtime_levels().is_open(id);
-            if record
-                .landing(id, record.entry_window(host, id, open, true))
-                .is_some()
+            if current_public_approval(host, name)
+                && record
+                    .landing(id, record.entry_window(host, id, open, false))
+                    .is_some_and(|at| verified_landing_now(host, id, at.pos))
             {
                 public.push(name);
             }
@@ -359,10 +393,13 @@ fn run(
             )
         });
     }
-    if !matches!(action, "info" | "tp") && !admin {
+    if !matches!(action, "info" | "tp" | "visit") && !admin {
         return Err("§c[世界] 此操作需要在线管理员。".to_string());
     }
     let (name, id) = identity(name).ok_or_else(|| "§e[世界] 该名称未获登记。".to_string())?;
+    if action == "visit" && (name != "harbor" || !current_public_approval(host, name)) {
+        return Err("§e[青蘅渡] 新主城尚未开放；你仍在原地。".into());
+    }
     if action == "create" {
         let generator = match generator {
             Some("flat") => Generator::Flat,
@@ -396,14 +433,17 @@ fn run(
     }
     if name == "harbor"
         && crate::harbor_writer::locked()
-        && matches!(action, "load" | "unload" | "setspawn" | "publish" | "tp")
+        && matches!(
+            action,
+            "load" | "unload" | "setspawn" | "publish" | "tp" | "visit"
+        )
     {
         return Err("§e[世界] 港城勘测或施工中；访客与状态切换暂缓。".to_string());
     }
     let record = get(host, name)?;
     let open = host.runtime_levels().is_open(id);
     let window = match action {
-        "info" | "tp" => record.entry_window(host, id, open, true),
+        "info" | "tp" | "visit" => record.entry_window(host, id, open, false),
         "setspawn" | "publish" => record.entry_window(host, id, open, false),
         _ => None,
     };
@@ -438,7 +478,15 @@ fn run(
                 record.generator, record.seed, record.auto_open, record.public
             ))
         }
-        "info" if record.visible(id, window) => Ok(format!("§a[世界] {name} 可前往。")),
+        "info"
+            if current_public_approval(host, name)
+                && record.visible(id, window)
+                && record
+                    .landing(id, window)
+                    .is_some_and(|at| verified_landing_now(host, id, at.pos)) =>
+        {
+            Ok(format!("§a[世界] {name} 可前往。"))
+        }
         "info" => Err("§e[世界] 当前不可前往。".to_string()),
         "load" => {
             if pending(&OPENING, id) {
@@ -494,6 +542,9 @@ fn run(
                         .to_string(),
                 );
             }
+            if !pos.is_some_and(|at| verified_landing_now(host, id, at)) {
+                return Err("§e[世界] 入口需有已加载的 3×3 安全地面、两格净空并位于世界边界内；未改写入口。".into());
+            }
             edit(host, name, |r| {
                 r.landing = pos.map(|pos| SavedPos {
                     dimension: id.to_string(),
@@ -505,9 +556,15 @@ fn run(
         }
         "publish" => {
             if name == "harbor" && !crate::harbor_writer::ready_for_publication(host) {
-                return Err("§e[世界] 当前版本不能将河港设为公开；本次操作未更改既有入口。".to_string());
+                return Err(
+                    "§e[世界] 当前版本不能将河港设为公开；本次操作未更改既有入口。".to_string(),
+                );
             }
-            if !record.auto_open || record.landing(id, window).is_none() {
+            if !record.auto_open
+                || !record
+                    .landing(id, window)
+                    .is_some_and(|at| verified_landing_now(host, id, at.pos))
+            {
                 return Err("§c[世界] 须先加载并设置、实测安全入口。".to_string());
             }
             edit(host, name, |r| r.public = true)?;
@@ -519,14 +576,25 @@ fn run(
                 "§a[世界] {name} 入口已暂停。里面的玩家仍可用 /spawn 返回。"
             ))
         }
-        "tp" => {
+        "tp" | "visit" => {
             let p = player.ok_or_else(|| "§c[世界] 仅在线玩家可传送。".to_string())?;
-            if !open || !record.auto_open || is_closing(id) || (!admin && !record.public) {
+            if !open
+                || !record.auto_open
+                || is_closing(id)
+                || ((!admin || action == "visit")
+                    && (!record.public || !current_public_approval(host, name)))
+            {
                 return Err("§e[世界] 此入口尚未开放；你仍在原世界。".to_string());
             }
             let at = record
                 .landing(id, window)
                 .ok_or_else(|| "§e[世界] 入口未设置或无法确认坐标范围；没有传送。".to_string())?;
+            if !verified_landing_now(host, id, at.pos) {
+                return Err(
+                    "§e[世界] 目标区域未加载、入口地形或边界不安全，不能确认落地；你仍在原地。"
+                        .into(),
+                );
+            }
             if p.entity().teleport_to_level(host, id, at.pos, None) {
                 Ok(
                     "§a[世界] 已受理传送。落地后可用 /worlds where 确认，/spawn 返回原生存世界。"

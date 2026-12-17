@@ -12,6 +12,8 @@ mod nameplates;
 mod sidebar_art;
 mod sidebar_profile;
 
+mod guide_npc;
+mod harbor_guide;
 mod persistence;
 mod runtime_worlds;
 
@@ -207,10 +209,17 @@ impl Hooks for Mod {
             mod_api::Command::new("ping"),
             mod_api::Command::new("serverinfo"),
             mod_api::Command::new("help_cn"),
+            mod_api::Command::new("harborguide"),
+            mod_api::Command::new("harborguide first"),
+            mod_api::Command::new("harborguide routes"),
+            mod_api::Command::new("harborguide locals"),
             mod_api::Command::new("spawn"),
             mod_api::Command::op("setspawn", 2),
             mod_api::Command::new("survival"),
             mod_api::Command::op("setsurvival", 2),
+            mod_api::Command::op("guide_npc bind", 2),
+            mod_api::Command::op("guide_npc clear", 2),
+            mod_api::Command::op("guide_npc status", 2),
             mod_api::Command::new("harbor"),
             mod_api::Command::op("harborbuild status", 2),
             mod_api::Command::op(
@@ -282,6 +291,7 @@ impl Hooks for Mod {
         let _ = persistence::read(host, |_| ());
         chat_packets::watch(host);
         menu::forget_pack(event.player);
+        guide_npc::forget(event.player);
         menu::offer_pack(host, event.player);
     }
 
@@ -294,6 +304,14 @@ impl Hooks for Mod {
         nameplates::forget_viewer(event.player);
         menu::forget_menu(event.player, None);
         menu::forget_pack(event.player);
+    }
+
+    fn entity_interact(
+        &self,
+        side: mod_api::HostSide,
+        event: &mut mod_api::EntityInteractEvent<'_>,
+    ) -> Option<mod_api::InteractionResult> {
+        guide_npc::click(side, event)
     }
 
     fn menu_clicked(
@@ -339,6 +357,7 @@ impl Hooks for Mod {
         host: &mut dyn mod_api::ServerHost,
         _: &mut mod_api::ServerTickEvent<'_>,
     ) {
+        guide_npc::tick();
         runtime_worlds::tick(host);
         harbor_writer::server_tick(host);
         let should_update = {
@@ -417,6 +436,30 @@ impl Hooks for Mod {
             _ => None,
         };
         match cmd {
+            "guide_npc" => {
+                if let Some(p) = sender_player {
+                    let op = event
+                        .command
+                        .literals
+                        .get(1)
+                        .map_or("status", String::as_str);
+                    let result = guide_npc::manage(host, p, op)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|e| e);
+                    reply_to(host, Some(p), &result);
+                }
+                return mod_api::Flow::Cancel;
+            }
+            "harborguide" => {
+                // This book has no world effects or sessions. Never fall back to broadcast.
+                if let Some(player) = sender_player {
+                    let topic = event.command.literals.get(1).map(String::as_str);
+                    if let Some(text) = harbor_guide::page(topic) {
+                        let _ = player.tell(host, mod_api::Text::literal(text));
+                    }
+                }
+                return mod_api::Flow::Cancel;
+            }
             "harborbuild" => {
                 let action = event
                     .command
@@ -447,7 +490,14 @@ impl Hooks for Mod {
                     _ => None,
                 };
                 let reply = if cmd == "harbor" {
-                    runtime_worlds::command(host, sender_player, "tp", Some("harbor"), None, None)
+                    runtime_worlds::command(
+                        host,
+                        sender_player,
+                        "visit",
+                        Some("harbor"),
+                        None,
+                        None,
+                    )
                 } else {
                     let op = event.command.literals.get(1).map_or("list", String::as_str);
                     runtime_worlds::command(
@@ -564,6 +614,26 @@ fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerR
     let mut parts = line.trim_start_matches('/').splitn(2, ' ');
     let Some(command) = parts.next() else { return };
     let value = parts.next();
+    let route = match line {
+        "/harbor" => Some(("visit", Some("harbor"))),
+        "/worlds tp events" => Some(("tp", Some("events"))),
+        "/worlds info events" => Some(("info", Some("events"))),
+        "/worlds info harbor" => Some(("info", Some("harbor"))),
+        "/worlds where" => Some(("where", None)),
+        "/worlds list" => Some(("list", None)),
+        _ => None,
+    };
+    if let Some((op, world)) = route {
+        let reply = runtime_worlds::command(host, Some(player), op, world, None, None);
+        reply_to(host, Some(player), &reply);
+        return;
+    }
+    if command == "harborguide" {
+        if let Some(text) = harbor_guide::page(value) {
+            let _ = player.tell(host, mod_api::Text::literal(text));
+        }
+        return;
+    }
     if matches!(command, "setspawn" | "setsurvival")
         && !player
             .permission_level(host)

@@ -981,7 +981,7 @@ pub(crate) fn click(host: &mut dyn ServerHost, event: &mod_api::MenuClickedEvent
             let _ = player.tell(host, Text::literal("这个功能尚未开放。"));
         }
         Action::Notice(message) => {
-            host.close_menu(event.uuid);
+            // Keep destination choices open when the selected point is unavailable.
             let _ = player.tell(host, Text::literal(message));
         }
         Action::ReadOnly => {}
@@ -1214,6 +1214,18 @@ fn destinations_page(host: &dyn ServerHost) -> Page {
     )
 }
 
+fn player_teleport_page() -> Page {
+    form(
+        "玩家传送",
+        "传送请求需要对方同意。",
+        vec![
+            command("选择在线玩家", "/menu tpa_list_1"),
+            command("接受收到的请求", "/tpaccept"),
+            command("拒绝收到的请求", "/tpdeny"),
+            command("返回目的地", "/menu teleport"),
+        ],
+    )
+}
 fn style_palette(name: &str) -> Page {
     let mut actions: Vec<_> = chat_style::PALETTE
         .iter()
@@ -1246,6 +1258,7 @@ fn information_page(guide: bool) -> Page {
             command("查看当前延迟", "/ping"),
             command("开启或关闭侧栏", "/sb"),
             command("中文指令帮助", "/help_cn"),
+            command("世界与渡口", "/menu worlds"),
             command(
                 "预览个人变量",
                 "/papi %player_name% | %eco_balance% | %player_ping%ms",
@@ -1307,16 +1320,32 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             submit("确认删除", "/delhome <家名>"),
             "/menu homes",
         ),
-        "teleport" => destinations_page(host),
-        "player_teleport" => page(
-            "玩家传送",
-            "传送请求需要对方同意。",
+        "worlds" => form(
+            "世界与渡口",
+            "传送前会检查目标世界和落点。",
             vec![
-                command("选择在线玩家", "/menu tpa_list_1"),
-                command("接受收到的请求", "/tpaccept"),
-                command("拒绝收到的请求", "/tpdeny"),
+                command("查看所在世界", "/worlds where"),
+                command("查看开放世界", "/worlds list"),
+                command("青蘅渡 · 访客入口", "/harbor"),
+                command("活动世界", "/worlds tp events"),
+                command("渡口向导", "/menu ferry"),
+                command("主城广场", "/spawn"),
+                command("返回服务器与设置", "/menu info"),
             ],
         ),
+        "ferry" => form(
+            "渡口向导",
+            "想去哪里？我可以帮你认路。",
+            vec![
+                command("初到此地", "/harborguide first"),
+                command("如何前往朋友身边", "/harborguide routes"),
+                command("查看青蘅渡状态", "/worlds info harbor"),
+                command("查看活动世界", "/worlds info events"),
+                command("返回世界与渡口", "/menu worlds"),
+            ],
+        ),
+        "teleport" => destinations_page(host),
+        "player_teleport" => player_teleport_page(),
         key if key.starts_with("tpa_list_") => {
             player_list(host, player, key["tpa_list_".len()..].parse().unwrap_or(1))
         }
