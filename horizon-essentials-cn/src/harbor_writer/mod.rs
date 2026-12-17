@@ -3,8 +3,7 @@ mod plan;
 
 use mod_api::{
     BlockEdit, BlockRun, BlockState, ChunkRequestTicket, ChunkTicketState, ConfigFileError,
-    ConfigPath, HostBlockStates, LevelRef, PlayerRef, ServerHost, StatePredicate,
-    TicketController,
+    ConfigPath, HostBlockStates, LevelRef, PlayerRef, ServerHost, StatePredicate, TicketController,
 };
 use plan::{Bounds, Chunk, Cursor, Entry, Loader, Plan, Pos, Stage, WORLD, World};
 use serde::{Deserialize, Serialize};
@@ -105,11 +104,10 @@ pub(crate) fn locked() -> bool {
     LOCKED.load(Ordering::SeqCst)
 }
 
-pub(crate) fn ready_for_publication(_: &dyn ServerHost) -> bool {
-    // V1 records prove neither the identity of a fresh review nor which
-    // entrance it reviewed. Preserve the record as history; never turn a
-    // restored record or a memory-only survey into a new public approval.
-    false
+pub(crate) fn ready_for_publication(host: &dyn ServerHost) -> bool {
+    !locked()
+        && crate::protection::ready(host, true).is_ok()
+        && crate::protection::ready(host, false).is_ok()
 }
 
 fn saved_note(host: &dyn ServerHost) -> Result<Option<Note>, String> {

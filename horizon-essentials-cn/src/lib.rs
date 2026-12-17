@@ -17,6 +17,7 @@ mod city;
 mod guide_npc;
 mod harbor_guide;
 mod persistence;
+mod protection;
 mod runtime_worlds;
 
 #[derive(Default)]
@@ -225,6 +226,8 @@ impl Hooks for Mod {
             mod_api::Command::op("citypost add <body:text>", 2),
             mod_api::Command::op("citypost remove <number:integer>", 2),
             mod_api::Command::op("citysite prepare", 4),
+            mod_api::Command::op("citysite open", 4),
+            mod_api::Command::op("citysite close", 4),
             mod_api::Command::op("citysite staff", 4),
             mod_api::Command::op("citysite status", 4),
             mod_api::Command::op("citynpc bind <role:word>", 2),
@@ -366,11 +369,101 @@ impl Hooks for Mod {
         mod_api::Flow::Continue
     }
 
+    fn break_block(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::BreakBlockEvent<'_>,
+    ) -> mod_api::Flow {
+        if acting_is_op(host) {
+            return mod_api::Flow::Continue;
+        }
+        protection::deny(protection::protected(host.dimension(), event.pos))
+    }
+
+    fn entity_place(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::EntityPlaceEvent,
+    ) -> mod_api::Flow {
+        if acting_is_op(host) {
+            return mod_api::Flow::Continue;
+        }
+        let dim = host.dimension();
+        let mut blocked = protection::protected(dim, [event.pos.x, event.pos.y, event.pos.z]);
+        if !blocked && let mod_api::Placement::Multi(ref blocks) = event.placement {
+            blocked = blocks
+                .iter()
+                .any(|b| protection::protected(dim, [b.pos.x, b.pos.y, b.pos.z]));
+        }
+        protection::deny(blocked)
+    }
+
+    fn bucket_empty(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::BucketEmptyEvent<'_>,
+    ) -> mod_api::Flow {
+        if uuid_is_op(host, event.player) {
+            return mod_api::Flow::Continue;
+        }
+        protection::deny(protection::protected(host.dimension(), event.pos))
+    }
+
+    fn block_ignite(
+        &self,
+        _: &dyn mod_api::LevelHost,
+        event: &mut mod_api::BlockIgniteEvent<'_>,
+    ) -> mod_api::Flow {
+        protection::deny(protection::protected(
+            &event.dimension.to_string(),
+            [event.pos.x, event.pos.y, event.pos.z],
+        ))
+    }
+
+    fn explosion_start(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::ExplosionStartEvent<'_>,
+    ) -> mod_api::Flow {
+        protection::deny(protection::explosion(
+            event.explosion.dimension,
+            event.explosion.center,
+            event.explosion.radius,
+        ))
+    }
+
+    fn attack_entity(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::AttackEntityEvent<'_>,
+    ) -> mod_api::Flow {
+        if acting_is_op(host) {
+            return mod_api::Flow::Continue;
+        }
+        protection::deny(event.dimension == protection::CITY)
+    }
+
+    fn player_move(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::PlayerMoveEvent,
+    ) -> mod_api::Flow {
+        if host.dimension() != protection::CITY || uuid_is_op(host, event.player) {
+            return mod_api::Flow::Continue;
+        }
+        protection::deny(protection::leave_bounds(
+            host.dimension(),
+            event.from,
+            event.to,
+        ))
+    }
+
     fn server_tick(
         &self,
         host: &mut dyn mod_api::ServerHost,
         _: &mut mod_api::ServerTickEvent<'_>,
     ) {
+        protection::tick();
         pack_trace::tick(host);
         guide_npc::tick();
         runtime_worlds::tick(host);
@@ -415,6 +508,7 @@ impl Hooks for Mod {
         if let mod_api::HostSide::Server(host) = host {
             harbor_writer::level_tick(host, event.level);
             guide_npc::install(host, event.level);
+            protection::sample(host, event.level);
         }
     }
 
@@ -464,13 +558,29 @@ impl Hooks for Mod {
                         guide_npc::REGISTER.store(true, std::sync::atomic::Ordering::Relaxed);
                         return mod_api::Flow::Cancel;
                     }
+                    if let Some(op @ ("open" | "close")) =
+                        event.command.literals.get(1).map(String::as_str)
+                    {
+                        let msg = runtime_worlds::commission(host, op == "open")
+                            .unwrap_or_else(|err| err);
+                        reply_to(host, None, &msg);
+                        return mod_api::Flow::Cancel;
+                    }
                     let prepare = event
                         .command
                         .literals
                         .get(1)
                         .is_some_and(|s| s == "prepare");
                     let message = runtime_worlds::site(host, prepare).unwrap_or_else(|e| e);
-                    reply_to(host, None, &message);
+                    let city_ok = match protection::ready(host, true) {
+                        Ok(()) => "city=ready".to_owned(),
+                        Err(why) => format!("city=blocked({why})"),
+                    };
+                    let land_ok = match protection::ready(host, false) {
+                        Ok(()) => "return=ready".to_owned(),
+                        Err(why) => format!("return=blocked({why})"),
+                    };
+                    reply_to(host, None, &format!("{message} | {city_ok} | {land_ok}"));
                 }
                 return mod_api::Flow::Cancel;
             }
@@ -688,6 +798,19 @@ impl Hooks for Mod {
     }
 }
 
+fn acting_is_op(host: &dyn mod_api::ServerHost) -> bool {
+    host.players()
+        .acting_player()
+        .and_then(|p| p.permission_level(host))
+        .is_some_and(|level| level >= 2)
+}
+
+fn uuid_is_op(host: &dyn mod_api::ServerHost, uuid: u128) -> bool {
+    host.player(uuid)
+        .and_then(|p| p.permission_level(host))
+        .is_some_and(|level| level >= 2)
+}
+
 fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerRef, line: &str) {
     let mut parts = line.trim_start_matches('/').splitn(2, ' ');
     let Some(command) = parts.next() else { return };
@@ -798,6 +921,10 @@ fn run_player_command<'a>(
         )
         .to_string(),
         "setspawn" | "setsurvival" => {
+            if runtime_worlds::city_configured(host) {
+                reply_to(host, sender_player, "渡渡鸟固定落点受保护，未更改。");
+                return mod_api::Flow::Cancel;
+            }
             let survival = cmd == "setsurvival";
             let label = if survival { "生存大陆" } else { "主城" };
             let Some(p) = sender_player else {
@@ -830,6 +957,19 @@ fn run_player_command<'a>(
                 reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
                 return mod_api::Flow::Cancel;
             };
+            if !survival && runtime_worlds::city_configured(host) {
+                let msg =
+                    runtime_worlds::command(host, Some(p), "visit", Some("harbor"), None, None);
+                reply_to(host, Some(p), &msg);
+                return mod_api::Flow::Cancel;
+            }
+            if survival
+                && runtime_worlds::city_configured(host)
+                && let Err(why) = protection::ready(host, false)
+            {
+                reply_to(host, Some(p), &why);
+                return mod_api::Flow::Cancel;
+            }
             let target = match persistence::read(host, |data| {
                 if survival {
                     data.survival.clone()
@@ -838,14 +978,20 @@ fn run_player_command<'a>(
                 }
             }) {
                 Ok(Some(target)) => target,
-                Ok(None) if !survival => SavedPos {
-                    dimension: "minecraft:overworld".to_owned(),
-                    pos: [0.5, 64.0, 0.5],
+                Ok(None) => match protection::ready(host, false) {
+                    Ok(()) => SavedPos {
+                        dimension: protection::LAND.to_owned(),
+                        pos: protection::RETURN,
+                    },
+                    Err(why) => {
+                        reply_to(
+                            host,
+                            sender_player,
+                            &format!("§e[传送] {label}安全落点暂未就绪：{why}；你仍在原地。"),
+                        );
+                        return mod_api::Flow::Cancel;
+                    }
                 },
-                Ok(None) => {
-                    reply_to(host, sender_player, "§e生存大陆传送点尚未设置。");
-                    return mod_api::Flow::Cancel;
-                }
                 Err(error) => {
                     reply_to(host, sender_player, &error);
                     return mod_api::Flow::Cancel;

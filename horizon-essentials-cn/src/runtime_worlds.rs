@@ -1,6 +1,6 @@
 //! Essentials-owned persistent runtime dimensions. No direct world file edits and no delete/reset.
 #[path = "landing_pad.rs"]
-mod landing_pad;
+pub(crate) mod landing_pad;
 use crate::persistence::{self, SavedPos};
 use mod_api::{LevelRef, PlayerRef, RuntimeGenerator, RuntimeLevel, ServerHost};
 use serde::{Deserialize, Serialize};
@@ -372,10 +372,19 @@ fn run(
         let worlds = persistence::read(host, |data| data.runtime_worlds.clone())?;
         let mut public = Vec::new();
         for (name, id) in NAMES {
+            let open = host.runtime_levels().is_open(id);
+            if name == "harbor" {
+                if open
+                    && worlds.get(name).is_some_and(|r| r.public && r.auto_open)
+                    && crate::harbor_writer::ready_for_publication(host)
+                {
+                    public.push(name);
+                }
+                continue;
+            }
             let Some(record) = worlds.get(name).filter(|r| r.auto_open && r.public) else {
                 continue;
             };
-            let open = host.runtime_levels().is_open(id);
             if current_public_approval(host, name)
                 && record
                     .landing(id, record.entry_window(host, id, open, false))
@@ -397,8 +406,11 @@ fn run(
         return Err("§c[世界] 此操作需要在线管理员。".to_string());
     }
     let (name, id) = identity(name).ok_or_else(|| "§e[世界] 该名称未获登记。".to_string())?;
-    if action == "visit" && (name != "harbor" || !current_public_approval(host, name)) {
-        return Err("§e[渡渡鸟] 新主城尚未开放；你仍在原地。".into());
+    if action == "visit" && name != "harbor" {
+        return Err("§e[渡渡鸟] 仅支持前往渡渡鸟主城；你仍在原地。".into());
+    }
+    if name == "harbor" && matches!(action, "publish" | "setspawn") {
+        return Err("渡渡鸟由控制台 citysite open 验收并启用。".into());
     }
     if action == "create" {
         let generator = match generator {
@@ -578,6 +590,29 @@ fn run(
         }
         "tp" | "visit" => {
             let p = player.ok_or_else(|| "§c[世界] 仅在线玩家可传送。".to_string())?;
+            if name == "harbor" {
+                if !record.public || !city_configured(host) {
+                    return Err("主城还未开放。".into());
+                }
+                crate::protection::ready(host, false)?;
+                if !open || !record.auto_open || is_closing(id) {
+                    return Err("§e[渡渡鸟] 主城世界尚未加载；你仍在原地。".to_string());
+                }
+                if let Err(why) = crate::protection::ready(host, true) {
+                    return Err(format!("§e[渡渡鸟] 主城暂未就绪：{why}；你仍在原地。"));
+                }
+                return if p
+                    .entity()
+                    .teleport_to_level(host, id, crate::protection::GATE, None)
+                {
+                    Ok(
+                        "§a[渡渡鸟] 已请求前往渡渡鸟主城广场。输入 /survival 返回生存大陆。"
+                            .to_string(),
+                    )
+                } else {
+                    Err("§e[渡渡鸟] 主城暂不可达；你仍在原地。".to_string())
+                };
+            }
             if !open
                 || !record.auto_open
                 || is_closing(id)
@@ -778,4 +813,58 @@ pub(crate) fn site(host: &mut dyn ServerHost, prepare: bool) -> Result<String, S
     }
     edit(host, name, |w| w.auto_open = true)?;
     Ok("私有渡渡鸟已申请加载，需用 citysite status 复核。".into())
+}
+
+pub(crate) fn city_configured(host: &dyn ServerHost) -> bool {
+    persistence::read(host, |s| {
+        s.runtime_worlds.get("harbor").is_some_and(|r| {
+            r.seed == 20261218
+                && r.landing.as_ref().is_some_and(|a| {
+                    a.dimension == crate::protection::CITY && a.pos == crate::protection::GATE
+                })
+        })
+    })
+    .unwrap_or(false)
+}
+pub(crate) fn commission(host: &mut dyn ServerHost, enable: bool) -> Result<String, String> {
+    use crate::protection::{CITY, GATE, LAND, RETURN};
+    if !enable {
+        edit(host, "harbor", |r| r.public = false)?;
+        return Ok("主城已暂停，/survival 仍可返回。".into());
+    }
+    if !host.runtime_levels().is_open(CITY)
+        || is_closing(CITY)
+        || pending(&OPENING, CITY)
+        || crate::harbor_writer::locked()
+    {
+        return Err("主城状态不稳定。".into());
+    }
+    crate::protection::ready(host, true)?;
+    crate::protection::ready(host, false)?;
+    persistence::change(host, |s| {
+        let r = s.runtime_worlds.get_mut("harbor").ok_or("未登记")?;
+        if !matches!(r.generator, Generator::Flat)
+            || r.seed != 20261218
+            || !r.auto_open
+            || r.dimension_type != TYPE
+            || r.landing
+                .as_ref()
+                .is_some_and(|a| a.dimension != CITY || a.pos != GATE)
+            || s.survival
+                .as_ref()
+                .is_some_and(|a| a.dimension != LAND || a.pos != RETURN)
+        {
+            return Err("原有配置或入口不匹配，未覆盖。".into());
+        }
+        r.public = true;
+        r.landing = Some(SavedPos {
+            dimension: CITY.into(),
+            pos: GATE,
+        });
+        s.survival = Some(SavedPos {
+            dimension: LAND.into(),
+            pos: RETURN,
+        });
+        Ok("渡渡鸟主城入口已启用。".into())
+    })
 }
