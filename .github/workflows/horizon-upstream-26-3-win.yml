@@ -78,17 +78,53 @@ jobs:
           rustc -vV | grep -F 'host: x86_64-pc-windows-msvc'
           cargo build --release --locked -p horizon-official --bin horizon-official -p horizon-ctl --bin horizon-ctl -p horizon-prepare --bin horizon-prepare -p horizon-server --bin horizon-server
           cp target/release/horizon-official.exe target/release/horizon-client.exe
-          python tools/check_pe_arch.py x64 target/release/horizon-client.exe target/release/horizon-server.exe target/release/horizon-prepare.exe target/release/horizon-ctl.exe
-          python tools/check_imports.py target/release/horizon-client.exe target/release/horizon-server.exe target/release/horizon-prepare.exe target/release/horizon-ctl.exe
-          target/release/horizon-client.exe --version | tee engine-version.txt
-          grep -F e79538f engine-version.txt
-          target/release/horizon-server.exe --version | tee host-version.txt
-          target/release/horizon-prepare.exe --version | tee prepare-version.txt
-          target/release/horizon-ctl.exe --version | tee ctl-version.txt
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: exact-wasm-std-e79538f
           path: runner-wasm-std
+      - name: Stage same-source build output (candidate only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat runner-wasm-std/source-commit.txt)" = "$SOURCE_COMMIT"
+          test -s runner-wasm-std/horizon-wasm-std.wasm
+          mkdir -p output/candidate
+          for program in horizon-client horizon-server horizon-prepare horizon-ctl; do cp "target/release/$program.exe" output/candidate/; done
+          cp runner-wasm-std/horizon-wasm-std.wasm research-lock.json output/candidate/
+          {
+            printf 'upstream=%s\n' "$SOURCE_COMMIT"
+            printf '%s\n' 'game=26.3' 'rust=1.99.1' 'target=x86_64-pc-windows-msvc' 'candidate=UNVERIFIED_DO_NOT_DEPLOY'
+            printf 'build=https://github.com/%s/actions/runs/%s\n' "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } > output/candidate/SOURCE-MANIFEST.txt
+          cd output/candidate
+          sha256sum *.exe horizon-wasm-std.wasm research-lock.json SOURCE-MANIFEST.txt > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Retain unverified candidate before release checks
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: horizon-26.3-e79538f-windows-x64-candidate-unverified
+          path: output/candidate/
+          retention-days: 3
+          if-no-files-found: error
+      - name: Verify native binaries with upstream smoke flags
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd output/candidate && sha256sum --check SHA256SUMS)
+          bin=output/candidate
+          python tools/check_pe_arch.py x64 "$bin/horizon-client.exe" "$bin/horizon-server.exe" "$bin/horizon-prepare.exe" "$bin/horizon-ctl.exe"
+          python tools/check_imports.py "$bin/horizon-client.exe" "$bin/horizon-server.exe" "$bin/horizon-prepare.exe" "$bin/horizon-ctl.exe"
+          "$bin/horizon-client.exe" --help > engine-help.txt
+          grep -F -- '--resources' engine-help.txt
+          "$bin/horizon-ctl.exe" --help > ctl-help.txt
+          test -s ctl-help.txt
+          "$bin/horizon-prepare.exe" --help > prepare-help.txt
+          grep -F -- '--minecraft-dir' prepare-help.txt
+          for binary in horizon-prepare horizon-server; do
+            out=$("$bin/$binary.exe" --version | tr -d '\r')
+            printf '%s\n' "$out" | tee "$binary-version.txt"
+            [[ "$out" == "$binary $HORIZON_VERSION" ]]
+          done
       - name: Package public-source runtime and verify archive
         shell: bash
         run: |
@@ -96,11 +132,11 @@ jobs:
           test "$(cat runner-wasm-std/source-commit.txt)" = "$SOURCE_COMMIT"
           test -s runner-wasm-std/horizon-wasm-std.wasm
           mkdir -p output/runtime
-          for program in horizon-client horizon-server horizon-prepare horizon-ctl; do cp "target/release/$program.exe" output/runtime/; done
-          cp runner-wasm-std/horizon-wasm-std.wasm output/runtime/
+          for program in horizon-client horizon-server horizon-prepare horizon-ctl; do cp "output/candidate/$program.exe" output/runtime/; done
+          cp output/candidate/horizon-wasm-std.wasm output/runtime/
           cp -r LICENSE LICENSES output/runtime/
           if [[ -f THIRD_PARTY_NOTICES.md ]]; then cp THIRD_PARTY_NOTICES.md output/runtime/; fi
-          cp research-lock.json engine-version.txt host-version.txt prepare-version.txt ctl-version.txt output/runtime/
+          cp research-lock.json engine-help.txt ctl-help.txt prepare-help.txt horizon-server-version.txt horizon-prepare-version.txt output/runtime/
           {
             printf 'upstream=%s\n' "$SOURCE_COMMIT"
             printf 'contains-commit=%s\n' 'c548d6bcf692916d5f1511a1e859e3f647be5cfc'
