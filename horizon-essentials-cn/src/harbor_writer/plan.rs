@@ -8,6 +8,7 @@ const MAX_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BLOCKS: usize = 24_000;
 const MAX_PHASE: usize = 12_000;
 const MAX_SCAN: i64 = 400_000;
+const WATER_PHASE: usize = 7;
 const MAX_WATER: usize = 640;
 const MAX_WATER_WALLS: usize = 840;
 const MAX_WATER_CHUNKS: usize = 12;
@@ -107,6 +108,12 @@ pub(super) struct Plan {
     pub phases: Vec<Vec<Entry>>,
     pub water_guards: Vec<Entry>,
     pub water_chunks: Vec<Chunk>,
+}
+
+impl Plan {
+    pub fn water_sources(&self) -> usize {
+        self.phases[WATER_PHASE].len()
+    }
 }
 
 fn digest_text(s: &str) -> bool {
@@ -237,6 +244,10 @@ impl Loader {
             locations: HashMap::new(),
             bytes: 0,
         })
+    }
+
+    pub fn has_water_phase(&self) -> bool {
+        self.specs[WATER_PHASE].count != 0
     }
 
     pub fn next_name(&self) -> Option<String> {

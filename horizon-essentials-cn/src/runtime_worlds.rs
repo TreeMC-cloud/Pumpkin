@@ -1,6 +1,6 @@
 //! Essentials-owned persistent runtime dimensions. No direct world file edits and no delete/reset.
 use crate::persistence::{self, SavedPos};
-use mod_api::{PlayerRef, RuntimeGenerator, RuntimeLevel, ServerHost};
+use mod_api::{LevelRef, PlayerRef, RuntimeGenerator, RuntimeLevel, ServerHost};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{
@@ -15,9 +15,21 @@ const NAMES: [(&str, &str); 2] = [
 const TYPE: &str = "minecraft:overworld";
 static BOOT_REOPENED: AtomicBool = AtomicBool::new(false);
 const TRANSITION_TICKS: u16 = 200;
-type Pending = Mutex<BTreeMap<&'static str, u16>>;
+type Pending = Mutex<BTreeMap<&'static str, (u16, Option<LevelRef>)>>;
 static OPENING: Pending = Mutex::new(BTreeMap::new());
 static CLOSING: Pending = Mutex::new(BTreeMap::new());
+// Only the two IDs above, for this mod instance. Never persist or dereference a cold handle.
+static CONFIRMED: Mutex<BTreeMap<&'static str, OpenProof>> = Mutex::new(BTreeMap::new());
+
+#[derive(Clone, Copy)]
+enum OpenProof {
+    Verified(LevelRef, EntryWindow),
+    LiveOnly(LevelRef, EntryWindow),
+    // Observed resident, not opened by this mod instance: never sufficient for cold access.
+    Preexisting(LevelRef, EntryWindow),
+    // An inconsistent open cannot silently become an untracked resident on the next command.
+    Blocked,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -39,6 +51,33 @@ pub(crate) struct WorldRecord {
     landing: Option<SavedPos>,
 }
 
+// Bounds for an Essentials-owned entry, not a test of terrain or a claim of arrival.
+// Keep the full block below the feet and two full blocks of standing room within
+// [min_y, min_y + height). Never round a fractional Y into range or clamp it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EntryWindow {
+    lowest_feet: f64,
+    highest_feet: f64,
+}
+
+impl EntryWindow {
+    fn from_height((min_y, height): (i32, i32)) -> Option<Self> {
+        // Horizon 7ec3f5b DimensionSettings / LevelShape: reject malformed metadata.
+        let top = min_y.checked_add(height)?;
+        if min_y < -2032 || top > 2032 || min_y % 16 != 0 || height < 16 || height % 16 != 0 {
+            return None;
+        }
+        Some(Self {
+            lowest_feet: f64::from(min_y) + 1.0,
+            highest_feet: f64::from(top) - 2.0,
+        })
+    }
+
+    fn accepts(self, pos: [f64; 3]) -> bool {
+        valid_position(pos) && pos[1] >= self.lowest_feet && pos[1] <= self.highest_feet
+    }
+}
+
 impl WorldRecord {
     fn level(&self) -> Option<RuntimeLevel> {
         (self.dimension_type == TYPE).then(|| {
@@ -53,14 +92,82 @@ impl WorldRecord {
         })
     }
 
-    fn landing(&self, id: &str) -> Option<&SavedPos> {
-        self.landing
-            .as_ref()
-            .filter(|p| p.dimension == id && valid_position(p.pos))
+    fn entry_window(
+        &self,
+        host: &dyn ServerHost,
+        id: &'static str,
+        open: bool,
+        allow_idle: bool,
+    ) -> Option<EntryWindow> {
+        if pending(&OPENING, id) || is_closing(id) {
+            return None;
+        }
+        let proof = open_proof(id);
+        if !open || self.dimension_type != TYPE {
+            if proof.is_some() {
+                set_proof(id, OpenProof::Blocked);
+            }
+            return None;
+        }
+        if matches!(proof, Some(OpenProof::Blocked)) {
+            return None;
+        }
+        if let Some(target) = host.level(id) {
+            let current = target.height(host).and_then(EntryWindow::from_height);
+            // An already resident world found at mod startup is live-only.
+            // A transient read failure must not erase the expected identity.
+            if let Some(
+                OpenProof::Verified(known, bounds)
+                | OpenProof::LiveOnly(known, bounds)
+                | OpenProof::Preexisting(known, bounds),
+            ) = proof
+            {
+                if target != known || current.is_some_and(|live| live != bounds) {
+                    set_proof(id, OpenProof::Blocked);
+                    return None;
+                }
+                if current.is_none() && matches!(proof, Some(OpenProof::Verified(..))) {
+                    set_proof(id, OpenProof::LiveOnly(known, bounds));
+                } else if current.is_some() && matches!(proof, Some(OpenProof::LiveOnly(..))) {
+                    set_proof(id, OpenProof::Verified(known, bounds));
+                }
+            } else if let Some(bounds) = current {
+                set_proof(id, OpenProof::Preexisting(target, bounds));
+            }
+            return current;
+        }
+        // Idle close drops residency, not the open. Only our namespace can
+        // reopen these IDs; both transitions revoke the previous proof.
+        let OpenProof::Verified(known, bounds) = proof? else {
+            return None;
+        };
+        if !allow_idle {
+            return None;
+        }
+        let loaded = host.levels().list_levels();
+        if loaded.iter().any(|level| {
+            level.epoch() != known.epoch()
+                || (level.dimension() == known.dimension() && *level != known)
+        }) {
+            set_proof(id, OpenProof::Blocked);
+            return None;
+        }
+        if loaded.is_empty() || loaded.contains(&known) {
+            set_proof(id, OpenProof::LiveOnly(known, bounds));
+            return None;
+        }
+        Some(bounds)
     }
 
-    fn visible(&self, id: &str, open: bool, closing: bool) -> bool {
-        open && !closing && self.auto_open && self.public && self.landing(id).is_some()
+    fn landing(&self, id: &str, window: Option<EntryWindow>) -> Option<&SavedPos> {
+        let window = window?;
+        self.landing
+            .as_ref()
+            .filter(|p| p.dimension == id && window.accepts(p.pos))
+    }
+
+    fn visible(&self, id: &str, window: Option<EntryWindow>) -> bool {
+        self.auto_open && self.public && self.landing(id, window).is_some()
     }
 }
 
@@ -87,11 +194,27 @@ fn pending(table: &Pending, id: &str) -> bool {
         .contains_key(id)
 }
 
-fn begin(table: &Pending, id: &'static str) {
+fn open_proof(id: &str) -> Option<OpenProof> {
+    CONFIRMED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .copied()
+}
+
+fn set_proof(id: &'static str, proof: OpenProof) {
+    CONFIRMED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, proof);
+}
+
+fn begin(table: &Pending, id: &'static str, expected: Option<LevelRef>) {
+    set_proof(id, OpenProof::Blocked);
     table
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(id, TRANSITION_TICKS);
+        .insert(id, (TRANSITION_TICKS, expected));
 }
 
 fn settle(host: &mut dyn ServerHost, table: &Pending, expected_open: bool) {
@@ -103,12 +226,28 @@ fn settle(host: &mut dyn ServerHost, table: &Pending, expected_open: bool) {
         .collect();
     for id in ids {
         let done = host.runtime_levels().is_open(id) == expected_open;
-        let mut flags = table.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(wait) = flags.get_mut(id) {
+        let expected = {
+            let mut flags = table.lock().unwrap_or_else(|e| e.into_inner());
+            let Some((wait, expected)) = flags.get_mut(id) else {
+                continue;
+            };
             *wait = wait.saturating_sub(1);
-            if done || *wait == 0 {
-                let _ = flags.remove(id);
+            if !done && *wait != 0 {
+                continue;
             }
+            let expected = *expected;
+            flags.remove(id);
+            expected
+        };
+        // Queue acceptance alone proves nothing. Confirm this exact open once,
+        // after application and before any idle close. No host calls under locks.
+        if done
+            && expected_open
+            && let Some(level) = expected
+            && host.level(id) == Some(level)
+            && let Some(bounds) = level.height(host).and_then(EntryWindow::from_height)
+        {
+            set_proof(id, OpenProof::Verified(level, bounds));
         }
     }
 }
@@ -127,9 +266,9 @@ pub(crate) fn tick(host: &mut dyn ServerHost) {
                 if let Some(record) = worlds.get(name).filter(|record| record.auto_open)
                     && let Some(level) = record.level()
                     && !host.runtime_levels().is_open(id)
-                    && host.runtime_levels().open(id, level).is_ok()
+                    && let Ok(expected) = host.runtime_levels().open(id, level)
                 {
-                    begin(&OPENING, id);
+                    begin(&OPENING, id, Some(expected));
                 }
             }
         }
@@ -160,13 +299,12 @@ pub(crate) fn private_flat_harbor(host: &mut dyn ServerHost) -> Result<bool, Str
         None => return Ok(false),
     };
     let id = NAMES[0].1;
-    Ok(record.dimension_type == TYPE
-        && matches!(record.generator, Generator::Flat)
-        && record.auto_open
-        && !record.public
-        && !is_closing(id)
-        && !pending(&OPENING, id)
-        && host.runtime_levels().is_open(id))
+    if !matches!(record.generator, Generator::Flat) || !record.auto_open || record.public {
+        return Ok(false);
+    }
+    // A survey may precede setspawn; it needs a live, unblocked world, not a landing.
+    let open = host.runtime_levels().is_open(id);
+    Ok(record.entry_window(host, id, open, false).is_some())
 }
 
 pub(crate) fn command(
@@ -193,7 +331,7 @@ fn run(
         .is_some_and(|level| level >= 2);
     if action == "where" {
         return Ok(player
-            .and_then(|p| host.players().player_dimension(p))
+            .and_then(|p| crate::player_dimension(host, p))
             .map(|id| format!("§a[世界] 你当前在 {id}。"))
             .unwrap_or_else(|| "§e[世界] 无法取得你的维度。".to_string()));
     }
@@ -201,8 +339,13 @@ fn run(
         let worlds = persistence::read(host, |data| data.runtime_worlds.clone())?;
         let mut public = Vec::new();
         for (name, id) in NAMES {
-            if let Some(record) = worlds.get(name)
-                && record.visible(id, host.runtime_levels().is_open(id), is_closing(id))
+            let Some(record) = worlds.get(name).filter(|r| r.auto_open && r.public) else {
+                continue;
+            };
+            let open = host.runtime_levels().is_open(id);
+            if record
+                .landing(id, record.entry_window(host, id, open, true))
+                .is_some()
             {
                 public.push(name);
             }
@@ -259,6 +402,11 @@ fn run(
     }
     let record = get(host, name)?;
     let open = host.runtime_levels().is_open(id);
+    let window = match action {
+        "info" | "tp" => record.entry_window(host, id, open, true),
+        "setspawn" | "publish" => record.entry_window(host, id, open, false),
+        _ => None,
+    };
     match action {
         "info" if admin => {
             let state = if is_closing(id) {
@@ -270,18 +418,27 @@ fn run(
             } else {
                 "未就绪"
             };
+            let entry = if record.landing.is_none() {
+                "未设置"
+            } else if open
+                && !is_closing(id)
+                && !pending(&OPENING, id)
+                && matches!(open_proof(id), Some(OpenProof::Blocked))
+            {
+                "入口已隔离；请确认无人后卸载、重开并复验"
+            } else if window.is_none() {
+                "已保存，层高未确认，请检查加载状态"
+            } else if record.landing(id, window).is_none() {
+                "维度或坐标越界"
+            } else {
+                "坐标在范围内，地面须另验"
+            };
             Ok(format!(
-                "§a[世界] {name} / {id}: {state}。生成器 {:?}，种子 {}，重启重开 {}，入口已定 {}，公开 {}。",
-                record.generator,
-                record.seed,
-                record.auto_open,
-                record.landing(id).is_some(),
-                record.public
+                "§a[世界] {name} / {id}: {state}。生成器 {:?}，种子 {}，重启重开 {}，入口：{entry}，公开标记 {}。",
+                record.generator, record.seed, record.auto_open, record.public
             ))
         }
-        "info" if record.visible(id, open, is_closing(id)) => {
-            Ok(format!("§a[世界] {name} 可前往。"))
-        }
+        "info" if record.visible(id, window) => Ok(format!("§a[世界] {name} 可前往。")),
         "info" => Err("§e[世界] 当前不可前往。".to_string()),
         "load" => {
             if pending(&OPENING, id) {
@@ -294,10 +451,11 @@ fn run(
                 .level()
                 .ok_or_else(|| "§c[世界] 保存的维度类型不受支持。".to_string())?;
             if !open {
-                host.runtime_levels()
+                let expected = host
+                    .runtime_levels()
                     .open(id, level)
                     .map_err(|error| format!("§c[世界] 未接受加载：{error:?}。"))?;
-                begin(&OPENING, id);
+                begin(&OPENING, id, Some(expected));
             }
             edit(host, name, |r| r.auto_open = true)?;
             Ok(format!(
@@ -313,7 +471,7 @@ fn run(
                 host.runtime_levels()
                     .unload(id)
                     .map_err(|error| format!("§c[世界] 未接受卸载：{error:?}。"))?;
-                begin(&CLOSING, id);
+                begin(&CLOSING, id, None);
             }
             edit(host, name, |r| {
                 r.auto_open = false;
@@ -325,10 +483,16 @@ fn run(
         }
         "setspawn" => {
             let p = player.ok_or_else(|| "§c[世界] 仅在线管理员可设置入口。".to_string())?;
-            let actual = host.players().player_dimension(p).map(|d| d.to_string());
-            let pos = p.entity().position(host).filter(|p| valid_position(*p));
-            if !open || is_closing(id) || actual.as_deref() != Some(id) || pos.is_none() {
-                return Err("§c[世界] 请在该世界的安全地面上设置入口；没有改写。".to_string());
+            let actual = crate::player_dimension(host, p);
+            let pos = p
+                .entity()
+                .position(host)
+                .filter(|p| window.is_some_and(|bounds| bounds.accepts(*p)));
+            if actual.as_deref() != Some(id) || pos.is_none() {
+                return Err(
+                    "§c[世界] 请站在目标世界范围内的安全地面上；世界或坐标未确认，没有改写。"
+                        .to_string(),
+                );
             }
             edit(host, name, |r| {
                 r.landing = pos.map(|pos| SavedPos {
@@ -341,9 +505,9 @@ fn run(
         }
         "publish" => {
             if name == "harbor" && !crate::harbor_writer::ready_for_publication(host) {
-                return Err("§e[世界] 河港须先有完整施工保存记录和管理员实际验收。".to_string());
+                return Err("§e[世界] 当前版本不能将河港设为公开；本次操作未更改既有入口。".to_string());
             }
-            if !open || is_closing(id) || !record.auto_open || record.landing(id).is_none() {
+            if !record.auto_open || record.landing(id, window).is_none() {
                 return Err("§c[世界] 须先加载并设置、实测安全入口。".to_string());
             }
             edit(host, name, |r| r.public = true)?;
@@ -361,8 +525,8 @@ fn run(
                 return Err("§e[世界] 此入口尚未开放；你仍在原世界。".to_string());
             }
             let at = record
-                .landing(id)
-                .ok_or_else(|| "§e[世界] 入口坐标尚未设置；没有传送。".to_string())?;
+                .landing(id, window)
+                .ok_or_else(|| "§e[世界] 入口未设置或无法确认坐标范围；没有传送。".to_string())?;
             if p.entity().teleport_to_level(host, id, at.pos, None) {
                 Ok(
                     "§a[世界] 已受理传送。落地后可用 /worlds where 确认，/spawn 返回原生存世界。"
@@ -414,20 +578,72 @@ mod tests {
             }),
         };
         assert!(record.level().is_some());
-        assert!(record.visible(id, true, false));
-        assert!(!record.visible(id, false, false));
-        assert!(!record.visible(id, true, true));
+        let window = EntryWindow::from_height((-64, 384));
+        assert!(record.visible(id, window));
+        assert!(!record.visible(id, None));
         record.auto_open = false;
-        assert!(!record.visible(id, true, false));
+        assert!(!record.visible(id, window));
         record.auto_open = true;
         record.public = false;
-        assert!(!record.visible(id, true, false));
+        assert!(!record.visible(id, window));
         record.public = true;
         record.landing.as_mut().unwrap().dimension = "minecraft:overworld".into();
-        assert!(record.landing(id).is_none());
+        assert!(record.landing(id, window).is_none());
         record.landing.as_mut().unwrap().dimension = id.to_string();
         record.landing.as_mut().unwrap().pos[1] = f64::NAN;
-        assert!(!record.visible(id, true, false));
+        assert!(!record.visible(id, window));
         assert_eq!(record.seed, 71);
+    }
+
+    #[test]
+    fn owned_entries_reserve_ground_and_clearance_without_rounding_or_clamping() {
+        let window = EntryWindow::from_height((-64, 384)).unwrap();
+        for y in [-63.0, -62.5, -0.01, 0.0, 63.5, 317.99, 318.0] {
+            assert!(window.accepts([1.0, y, 1.0]));
+        }
+        for y in [
+            -63.000_001,
+            318.000_001,
+            319.0,
+            320.0,
+            -1e8,
+            1e8,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert!(!window.accepts([1.0, y, 1.0]));
+        }
+        for edge in [-30_000_000.0, 30_000_000.0, f64::NAN, f64::INFINITY] {
+            assert!(!window.accepts([edge, 1.0, 1.0]));
+            assert!(!window.accepts([1.0, 1.0, edge]));
+        }
+    }
+
+    #[test]
+    fn owned_windows_use_the_live_bottom_plus_height_not_a_fixed_overworld_limit() {
+        for range in [
+            (0, 0),
+            (0, -1),
+            (1, 2),
+            (0, 15),
+            (0, 17),
+            (-63, 16),
+            (-2048, 16),
+            (2016, 32),
+            (i32::MAX - 1, 3),
+            (i32::MIN, 16),
+            (0, 100_000_000),
+        ] {
+            assert!(EntryWindow::from_height(range).is_none());
+        }
+        let window = EntryWindow::from_height((-2032, 4064)).unwrap();
+        assert!(window.accepts([0.0, -2031.0, 0.0]));
+        assert!(window.accepts([0.0, 2030.0, 0.0]));
+        assert!(!window.accepts([0.0, -2031.000_001, 0.0]));
+        assert!(!window.accepts([0.0, 2030.000_001, 0.0]));
+        let window = EntryWindow::from_height((400, 32)).unwrap();
+        assert!(window.accepts([0.0, 430.0, 0.0]));
+        assert!(!window.accepts([0.0, 63.0, 0.0]));
     }
 }

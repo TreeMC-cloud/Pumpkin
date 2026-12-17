@@ -594,11 +594,16 @@ fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerR
     });
 }
 
+fn player_dimension(host: &dyn mod_api::ServerHost, player: mod_api::PlayerRef) -> Option<String> {
+    // The pinned SDK generates this read on PlayerRef, not on the Players service.
+    player.dimension(host).map(|id| id.to_string())
+}
+
 fn vanilla_player_position(
     host: &dyn mod_api::ServerHost,
     player: mod_api::PlayerRef,
 ) -> Option<SavedPos> {
-    let dimension = host.players().player_dimension(player)?.to_string();
+    let dimension = player_dimension(host, player)?;
     let pos = player.entity().position(host)?;
     (runtime_worlds::is_vanilla(&dimension) && runtime_worlds::valid_position(pos))
         .then_some(SavedPos { dimension, pos })

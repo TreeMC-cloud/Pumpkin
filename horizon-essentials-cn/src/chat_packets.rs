@@ -100,10 +100,10 @@ pub(crate) fn remember(host: &dyn ServerHost, event: &ServerChatEvent<'_>) {
     let style = crate::chat_style::get(event.username);
     let mut name = Text::literal(event.username);
     crate::chat_style::apply_name(&style, &mut name);
-    let (symbol, world, color) = match crate::player_dimension(host, player) {
-        mod_api::DimensionKey::OVERWORLD => ("⛰", "主世界", "#79C88A"),
-        mod_api::DimensionKey::NETHER => ("♨", "下界", "#EB876F"),
-        mod_api::DimensionKey::END => ("☄", "末地", "#BEA3EC"),
+    let (symbol, world, color) = match crate::player_dimension(host, player).as_deref() {
+        Some("minecraft:overworld") => ("⛰", "主世界", "#79C88A"),
+        Some("minecraft:the_nether") => ("♨", "下界", "#EB876F"),
+        Some("minecraft:the_end") => ("☄", "末地", "#BEA3EC"),
         _ => ("◇", "其他世界", "gray"),
     };
     let prefix = Text::literal("")

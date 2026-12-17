@@ -17,6 +17,8 @@ const MANIFEST: &str = "harbor-build/manifest.tsv";
 const CHECKPOINT: &str = "harbor-build-checkpoint-v1.json";
 const SURVEY_BUDGET: usize = 96;
 const EDIT_BUDGET: usize = 24;
+const WET_BLOCKED: &str =
+    "第 8 期水域暂未启用：本蓝图只允许只读勘测。未授权施工，未申请区块票、未写方块或存档。";
 const STALL: u32 = 20 * 120;
 const APPROVAL_TICKS: u32 = 20 * 600;
 const MAX_JOB_TICKS: u32 = 20 * 3_600;
@@ -24,6 +26,41 @@ const MAX_JOB_TICKS: u32 = 20 * 3_600;
 static TICKETS: OnceLock<TicketController> = OnceLock::new();
 static LOCKED: AtomicBool = AtomicBool::new(false);
 static ACTIVE: Mutex<Option<Job>> = Mutex::new(None);
+// Diagnostic only: never serialized, does not carry phase/approval or block a visitor.
+static WET_REPORT: Mutex<Option<WetReport>> = Mutex::new(None);
+
+struct WetReport {
+    digest: String,
+    detail: String,
+}
+
+fn save_wet_report(job: Job, error: Option<&str>) {
+    let detail = match error {
+        None => job.note.detail,
+        Some(error) => {
+            let error: String = error.chars().take(180).collect();
+            let status = format!("只读勘测停止：{error}；未申请区块票或写入");
+            job.plan
+                .as_ref()
+                .map_or_else(|| status.clone(), |plan| wet_detail(plan, &status))
+        }
+    };
+    let mut report = WET_REPORT.lock().unwrap_or_else(|e| e.into_inner());
+    *report = Some(WetReport {
+        digest: job.note.digest,
+        detail,
+    });
+    LOCKED.store(false, Ordering::SeqCst);
+}
+
+fn wet_detail(plan: &Plan, status: &str) -> String {
+    format!(
+        "{status}；勘测边界 {:?} 至 {:?}，水源 {} 格",
+        plan.bounds.lo,
+        plan.bounds.hi,
+        plan.water_sources(),
+    )
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Note {
@@ -50,6 +87,7 @@ struct Job {
     leases: Vec<(Chunk, ChunkRequestTicket)>,
     wait_save: bool,
     resurvey_armed: bool,
+    read_only_survey: bool,
     started: u32,
     quiet: u32,
     note: Note,
@@ -63,12 +101,11 @@ pub(crate) fn locked() -> bool {
     LOCKED.load(Ordering::SeqCst)
 }
 
-pub(crate) fn ready_for_publication(host: &dyn ServerHost) -> bool {
-    !locked()
-        && saved_note(host)
-            .ok()
-            .flatten()
-            .is_some_and(|n| n.world == WORLD && n.complete && n.reviewed && n.phase_on_disk == 10)
+pub(crate) fn ready_for_publication(_: &dyn ServerHost) -> bool {
+    // V1 records prove neither the identity of a fresh review nor which
+    // entrance it reviewed. Preserve the record as history; never turn a
+    // restored record or a memory-only survey into a new public approval.
+    false
 }
 
 fn saved_note(host: &dyn ServerHost) -> Result<Option<Note>, String> {
@@ -131,11 +168,10 @@ fn read_file(host: &dyn ServerHost, name: &str, cap: usize) -> Result<Vec<u8>, S
 
 fn empty_harbor(host: &dyn ServerHost) -> bool {
     // Refuse if the host can't identify a live player. Never infer vacancy from a missing level read.
-    host.players().server_players().into_iter().all(|p| {
-        host.players()
-            .player_dimension(p)
-            .is_some_and(|id| id.to_string() != WORLD)
-    })
+    host.players()
+        .server_players()
+        .into_iter()
+        .all(|p| crate::player_dimension(host, p).is_some_and(|id| id != WORLD))
 }
 
 pub(crate) fn command(
@@ -166,17 +202,48 @@ fn run_command(
     let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     match action {
         "status" => {
-            let n = match active.as_ref() {
-                Some(job) => Some(job.note.clone()),
-                None => saved_note(host)?,
+            let current = match active.as_ref() {
+                Some(job) if job.read_only_survey => format!(
+                    "当前只读勘测（内存，未写入）：{}；SHA-256 {}。",
+                    job.note.detail, job.note.digest,
+                ),
+                Some(job) => format!(
+                    "当前任务（内存）：{}；{}；SHA-256 {}。",
+                    job.note.stage, job.note.detail, job.note.digest,
+                ),
+                None => {
+                    let report = WET_REPORT.lock().unwrap_or_else(|e| e.into_inner());
+                    report.as_ref().map_or_else(
+                        || "无当前任务或只读勘测回执。".to_string(),
+                        |report| {
+                            format!(
+                                "最近只读勘测回执（内存，不构成验收或发布）：{}；SHA-256 {}。",
+                                report.detail, report.digest,
+                            )
+                        },
+                    )
+                }
             };
-            Ok(n.map(|n| {
-                format!(
-                    "{}；已保存阶段 {}/10；{}；SHA-256 {}。",
-                    n.stage, n.phase_on_disk, n.detail, n.digest
-                )
-            })
-            .unwrap_or_else(|| "无已登记施工。".to_string()))
+            // The two lines are distinct observations. Release the in-memory
+            // lock before reading the current file; never hide a read error or
+            // silently substitute a memory-only report for stored history.
+            drop(active);
+            let history = match saved_note(host) {
+                Ok(Some(note)) => format!(
+                    "历史施工记录（当前文件）：{}；已保存阶段 {}/10；历史完成标记：{}；历史复核标记：{}；{}；SHA-256 {}。",
+                    note.stage,
+                    note.phase_on_disk,
+                    if note.complete { "是" } else { "否" },
+                    if note.reviewed { "是" } else { "否" },
+                    note.detail,
+                    note.digest,
+                ),
+                Ok(None) => "历史施工记录（当前文件）：无已登记施工。".to_string(),
+                Err(error) => format!("历史施工记录（当前文件）：读取失败，状态未知；{error}。"),
+            };
+            Ok(format!(
+                "{current}\n{history}\n当前入口发布：禁用；历史施工记录不是当前入口的审批。"
+            ))
         }
         "survey" => {
             if active.is_some() {
@@ -197,6 +264,9 @@ fn run_command(
                 .ok_or("河港当前没有驻留句柄。管理员需在非施工时预载并离开。")?;
             let raw = read_file(host, MANIFEST, plan::MAX_MANIFEST)?;
             let loader = Loader::manifest(&raw, hash, origin)?;
+            // The digest-checked v1 profile always has a nonempty water phase. Classify
+            // from the vetted manifest even before we read all ten phase files.
+            let read_only_survey = loader.has_water_phase();
             let mut note = Note {
                 version: 1,
                 world: WORLD.into(),
@@ -210,7 +280,9 @@ fn run_command(
                 detail: "批准摘要已收，待读只读的 10 期数据".into(),
                 history: Vec::new(),
             };
-            record(host, &mut note)?;
+            if !read_only_survey {
+                record(host, &mut note)?;
+            }
             *active = Some(Job {
                 loader: Some(loader),
                 plan: None,
@@ -220,17 +292,41 @@ fn run_command(
                 leases: Vec::new(),
                 wait_save: false,
                 resurvey_armed: false,
+                read_only_survey,
                 started: 0,
                 quiet: 0,
                 note,
             });
             LOCKED.store(true, Ordering::SeqCst);
-            Ok("已受理只读勘测。勘测完成前不能施工。".into())
+            Ok(if read_only_survey {
+                "已受理湿版只读勘测：仅查已驻留区块，不申请区块票、不生成区块、不写存档；结果见 status。".into()
+            } else {
+                "已受理只读勘测。勘测完成前不能施工。".into()
+            })
         }
         "apply" => {
-            let job = active.as_mut().ok_or("没有在本次进程中完成的勘测。")?;
+            let Some(job) = active.as_mut() else {
+                let report = WET_REPORT.lock().unwrap_or_else(|e| e.into_inner());
+                if report
+                    .as_ref()
+                    .is_some_and(|report| hash == Some(report.digest.as_str()))
+                {
+                    return Err(WET_BLOCKED.into());
+                }
+                return Err("没有在本次进程中完成的勘测。".into());
+            };
             if hash != Some(job.note.digest.as_str()) {
                 return Err("摘要与勘测批准不一致。".into());
+            }
+            // Deliberately before even querying private_flat_harbor: a blocked
+            // apply must not cache any new world proof, arm, request, edit or save.
+            if job.read_only_survey
+                || job
+                    .plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.water_sources() != 0)
+            {
+                return Err(WET_BLOCKED.into());
             }
             if !empty_harbor(host)
                 || host.level(WORLD) != Some(job.level)
@@ -259,8 +355,13 @@ fn run_command(
         }
         "stop" => {
             let job = active.take().ok_or("没有活跃施工。")?;
+            let read_only = job.read_only_survey;
             abort(host, job, "管理员叫停");
-            Ok("已停止，绝不自动覆盖或回滚；请核对保存记录。".into())
+            Ok(if read_only {
+                "只读勘测已停止；未写方块或存档。".into()
+            } else {
+                "已停止，绝不自动覆盖或回滚；请核对保存记录。".into()
+            })
         }
         "review" => {
             if active.is_some() {
@@ -274,7 +375,7 @@ fn run_command(
             n.reviewed = true;
             n.detail = "管理员已外部复核；此命令没有写牌文、坐标或建筑".into();
             record(host, &mut n)?;
-            Ok("已记录管理员验收；新入口仍需单独显式发布。".into())
+            Ok("已记录管理员对历史施工的验收；它不能授权当前入口发布。".into())
         }
         _ => Err("支持 status/survey/apply/stop/review。".into()),
     }
@@ -288,6 +389,10 @@ fn release(host: &mut dyn ServerHost, leases: &mut Vec<(Chunk, ChunkRequestTicke
 
 fn abort(host: &mut dyn ServerHost, mut job: Job, error: &str) {
     release(host, &mut job.leases);
+    if job.read_only_survey {
+        save_wet_report(job, Some(error));
+        return;
+    }
     if job.note.touched {
         let _ = job.level.request_save(host);
     }
@@ -363,8 +468,12 @@ fn maintain(host: &mut dyn ServerHost, job: &mut Job) -> Result<(), String> {
             })
             .collect::<Result<_, _>>()?;
         job.note.stage = "survey".into();
-        job.note.detail = "所有 phase 和状态注册表已验，正在逐格勘测".into();
-        record(host, &mut job.note)?;
+        if job.read_only_survey {
+            job.note.detail = wet_detail(&plan, "蓝图和注册表已核；只查询已驻留区块，禁施工");
+        } else {
+            job.note.detail = "所有 phase 和状态注册表已验，正在逐格勘测".into();
+            record(host, &mut job.note)?;
+        }
         job.cursor = Some(Cursor::new(&plan));
         job.plan = Some(plan);
         job.quiet = 0;
@@ -375,6 +484,11 @@ fn maintain(host: &mut dyn ServerHost, job: &mut Job) -> Result<(), String> {
     let Some((plan, cursor)) = job.plan.as_ref().zip(job.cursor.as_ref()) else {
         return Ok(());
     };
+    // Wet survey is a memory-only observation of existing resident chunks.
+    // No request_chunk, even generate=false, on this path.
+    if job.read_only_survey {
+        return Ok(());
+    }
     let goal = cursor.next_chunk(plan);
     if goal.is_none() {
         release(host, &mut job.leases);
@@ -422,6 +536,7 @@ struct Native<'a> {
     host: &'a mut dyn ServerHost,
     level: LevelRef,
     leases: &'a [(Chunk, ChunkRequestTicket)],
+    read_only_chunk: Option<Chunk>,
     palette: &'a [BlockState],
     air: BlockState,
     floor: BlockState,
@@ -435,13 +550,21 @@ impl World for Native<'_> {
             && empty_harbor(self.host)
     }
     fn ready(&mut self, c: Chunk) -> bool {
+        if let Some(only) = self.read_only_chunk {
+            return only == c && self.host.chunk(self.level, c).is_some();
+        }
         self.leases
             .iter()
             .any(|(p, t)| *p == c && t.state(self.host) == Some(ChunkTicketState::Ready))
     }
     fn read(&mut self, p: Pos) -> Option<BlockState> {
-        // Leases are checked before edit/read entry; this also guards each individual read.
-        if !self.leases.iter().any(|(c, _)| *c == plan::chunk(p)) {
+        let chunk = plan::chunk(p);
+        // A read-only survey first checks exact residency in this same callback;
+        // block_state still returns None if the target is unavailable.
+        if self.read_only_chunk.map_or_else(
+            || !self.leases.iter().any(|(c, _)| *c == chunk),
+            |only| only != chunk,
+        ) {
             return None;
         }
         self.level.block_state(self.host, p)
@@ -461,6 +584,9 @@ impl World for Native<'_> {
             .unwrap_or_else(|| "unknown state".into())
     }
     fn write_air(&mut self, ops: &[Entry]) -> Result<usize, String> {
+        if self.read_only_chunk.is_some() {
+            return Err("只读勘测拒绝编辑。".into());
+        }
         if !self.context() {
             return Err("level changed or occupied before native edit".into());
         }
@@ -496,10 +622,23 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
     };
     let Some(job) = slot.as_mut() else { return };
     let r = target_step(host, job, level);
-    if let Err(error) = r
-        && let Some(job) = slot.take()
-    {
-        abort(host, job, &error);
+    let wet_done = job.read_only_survey
+        && job
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.stage == Stage::AwaitingApproval);
+    match r {
+        Err(error) => {
+            if let Some(job) = slot.take() {
+                abort(host, job, &error);
+            }
+        }
+        Ok(()) if wet_done => {
+            if let Some(job) = slot.take() {
+                save_wet_report(job, None);
+            }
+        }
+        Ok(()) => (),
     }
 }
 
@@ -527,15 +666,22 @@ fn target_step(host: &mut dyn ServerHost, job: &mut Job, level: LevelRef) -> Res
         .block_state_id("minecraft:grass_block[snowy=false]")
         .ok_or("无法解析 Flat 草层")?;
     let stage = cursor.stage;
+    if job.read_only_survey && stage != Stage::Survey {
+        return Err("湿版只读任务状态不符；拒绝执行。".into());
+    }
     let mut native = Native {
         host,
         level,
         leases: &job.leases,
+        read_only_chunk: job.read_only_survey.then_some(c),
         palette: &job.palette,
         air,
         floor,
     };
     if !native.ready(c) {
+        if job.read_only_survey {
+            job.note.detail = wet_detail(plan, &format!("等待已驻留区块 {c:?}；不加载或生成"));
+        }
         return Ok(());
     }
     if matches!(stage, Stage::WaterApply | Stage::WaterSettle)
@@ -550,6 +696,15 @@ fn target_step(host: &mut dyn ServerHost, job: &mut Job, level: LevelRef) -> Res
         cursor.apply(plan, &mut native, c, EDIT_BUDGET)?
     };
     job.quiet = 0;
+    if job.read_only_survey {
+        job.note.detail = if cursor.stage == Stage::AwaitingApproval {
+            job.note.stage = "survey_read_only_done".into();
+            wet_detail(plan, "只读勘测完成；未施工、未保存，apply 禁用")
+        } else {
+            wet_detail(plan, "逐格核对已驻留区块；禁施工")
+        };
+        return Ok(());
+    }
     if stage == Stage::Survey && cursor.stage == Stage::AwaitingApproval {
         if job.resurvey_armed {
             if !cursor.authorize() {
@@ -583,7 +738,7 @@ pub(crate) fn level_saved(host: &mut dyn ServerHost, dimension: &str) {
     let Ok(mut slot) = ACTIVE.try_lock() else {
         return;
     };
-    let Some(job) = slot.as_mut().filter(|j| j.wait_save) else {
+    let Some(job) = slot.as_mut().filter(|j| j.wait_save && !j.read_only_survey) else {
         return;
     };
     let Some(cur) = job.cursor.as_ref() else {
