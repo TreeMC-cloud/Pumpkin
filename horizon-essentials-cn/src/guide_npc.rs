@@ -163,3 +163,81 @@ mod tests {
         assert!(!near([0.; 3], [f64::NAN, 0., 0.], 3.));
     }
 }
+
+// Called once, only on the target level, after an explicit console request.
+pub(crate) static REGISTER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn install(host: &mut dyn ServerHost, level: mod_api::LevelRef) {
+    use std::sync::atomic::Ordering::Relaxed;
+    const ID: &str = "horizon_essentials_cn:harbor";
+    if !REGISTER.load(Relaxed) || host.level(ID) != Some(level) || !REGISTER.swap(false, Relaxed) {
+        return;
+    }
+    let result = (|| -> Result<(), String> {
+        if !crate::runtime_worlds::private_flat_harbor(host)? {
+            return Err("需要私有渡口。".into());
+        }
+        let mut staff = Vec::new();
+        for (role, x, z) in [
+            ("guide", 0.5, -10.5),
+            ("boat", -10.5, -5.5),
+            ("herald", 11.5, -5.5),
+            ("bank", -10.5, 6.5),
+            ("warden", 11.5, 6.5),
+        ] {
+            let anchor = [x, -59., z];
+            let tag = format!("dodo_{role}");
+            let candidates = level
+                .entities_in(host, [x - 0.6, -59., z - 0.6], [x + 0.6, -57., z + 0.6])
+                .ok_or("实体不可读")?;
+            let found: Vec<_> = candidates
+                .into_iter()
+                .filter(|e| {
+                    e.level(host) == Some(level)
+                        && e.tags(host).is_some_and(|t| t.contains(&tag))
+                        && e.position(host).is_some_and(|v| near(v, anchor, 0.25))
+                })
+                .collect();
+            let [e] = found.as_slice() else {
+                return Err(format!("请核对岗位 {role} 的实体。"));
+            };
+            let uuid = format!("{:032x}", e.known_uuid(host).ok_or("无法确认实体编号")?);
+            staff.push((
+                role,
+                Guide {
+                    uuid,
+                    dimension: ID.into(),
+                    anchor,
+                },
+            ));
+        }
+        persistence::change(host, |s| {
+            for (role, g) in staff {
+                if assigned(s, role).is_some_and(|a| a.uuid != g.uuid) {
+                    return Err("原有绑定不一致，已停止。".into());
+                }
+                if role == "guide" {
+                    s.guide = Some(g)
+                } else {
+                    s.city_staff.insert(role.into(), g);
+                }
+            }
+            Ok(())
+        })
+    })();
+    let msg = match result {
+        Ok(()) => "渡渡鸟 5 个岗位绑定成功。".to_owned(),
+        Err(e) => e,
+    };
+    crate::reply_to(host, None, &msg);
+}
+pub(crate) fn roster(host: &dyn ServerHost) -> Vec<u128> {
+    persistence::read(host, |s| {
+        s.guide
+            .iter()
+            .chain(s.city_staff.values())
+            .filter_map(|g| u128::from_str_radix(&g.uuid, 16).ok())
+            .collect()
+    })
+    .unwrap_or_default()
+}

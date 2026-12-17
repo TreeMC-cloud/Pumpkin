@@ -19,7 +19,7 @@ pub(crate) fn forget_viewer(uuid: u128) {
 }
 
 pub(crate) fn refresh(host: &mut dyn ServerHost, players: &[PlayerRef]) {
-    let titled: Vec<_> = players
+    let mut titled: Vec<_> = players
         .iter()
         .filter_map(|player| {
             let username = player.name(host)?;
@@ -28,10 +28,25 @@ pub(crate) fn refresh(host: &mut dyn ServerHost, players: &[PlayerRef]) {
         })
         .collect();
 
+    let npcs = crate::guide_npc::roster(host);
+    for &id in &npcs {
+        let h = format!("{id:032x}");
+        let member = format!(
+            "{}-{}-{}-{}-{}",
+            &h[..8],
+            &h[8..12],
+            &h[12..16],
+            &h[16..20],
+            &h[20..]
+        );
+        titled.push((id, member, "NPC".to_owned()));
+    }
     let mut viewers = VIEWERS.lock().unwrap_or_else(|e| e.into_inner());
     let viewers = viewers.get_or_insert_with(HashMap::new);
     for &viewer in players {
         let graphics = crate::menu::title_pack_ready(viewer.uuid());
+        let npc_graphics =
+            crate::menu::applied_pack_sha1(viewer.uuid()).as_deref() == Some(crate::menu::NPC_PACK);
         let visible = viewers.entry(viewer.uuid()).or_default();
         visible.retain(|&uuid, _| {
             if titled.iter().any(|(id, _, _)| *id == uuid) {
@@ -46,6 +61,8 @@ pub(crate) fn refresh(host: &mut dyn ServerHost, players: &[PlayerRef]) {
             )
         });
         for (uuid, username, title) in &titled {
+            let npc = npcs.contains(uuid);
+            let graphics = if npc { npc_graphics } else { graphics };
             let next = Nameplate {
                 username: username.clone(),
                 title: title.clone(),
@@ -55,7 +72,17 @@ pub(crate) fn refresh(host: &mut dyn ServerHost, players: &[PlayerRef]) {
             if previous == Some(&next) {
                 continue;
             }
-            let Some(prefix) = crate::chat_style::title_prefix(title, graphics) else {
+            let prefix = if npc && graphics {
+                let mut badge = mod_api::Text::literal("\u{e320}");
+                badge.style.font = Some("horizon_menu:badges".into());
+                badge.style.color = Some("white".into());
+                badge.style.shadow_color = Some(0);
+                mod_api::Text::literal("")
+                    .append(badge)
+                    .append(mod_api::Text::literal("  "))
+            } else if let Some(text) = crate::chat_style::title_prefix(title, graphics) {
+                text
+            } else {
                 continue;
             };
             let mut parameters = TeamParameters::new();

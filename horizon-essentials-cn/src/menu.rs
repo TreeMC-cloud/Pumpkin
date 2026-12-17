@@ -225,6 +225,41 @@ mod sidebar_menu_config_tests {
     }
 }
 
+pub(crate) const NPC_PACK: &str = "06c02bb1be5e66c13685c749d62ec583064ba794";
+static LAST_PACK: Mutex<Option<HashMap<u128, (u128, i32)>>> = Mutex::new(None);
+fn pack_message(status: i32) -> &'static str {
+    match status {
+        0 => "§a[渡渡鸟] 材质包已加载。输入 /city 打开图片菜单。",
+        1 => "§e[渡渡鸟] 已拒绝材质包，使用文字菜单。可用 /menupack 重新请求。",
+        2 => "§c[渡渡鸟] 材质包下载失败，请检查网络后输入 /menupack。",
+        3 => "§b[渡渡鸟] 已接受材质包，等待下载完成。",
+        4 => "§b[渡渡鸟] 材质包下载完成，等待客户端加载。",
+        5 => "§c[渡渡鸟] 客户端拒绝了下载链接，请联系管理员。",
+        6 => "§c[渡渡鸟] 已下载，但客户端加载失败。暂用文字菜单。",
+        7 => "§e[渡渡鸟] 客户端已丢弃该材质包，可输入 /menupack 重试。",
+        -2 => "§c[渡渡鸟] 发送材质包请求失败，可用 /menupack 重试。",
+        _ => "§e[渡渡鸟] 等待客户端回应。没有弹窗时请检查服务器资源包设置，输入 /menupack 重试。",
+    }
+}
+pub(crate) fn report(host: &mut dyn ServerHost, p: PlayerRef) {
+    let expected = CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|c| c.pack.as_ref().map(|pack| pack.id));
+    let state = LAST_PACK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&p.uuid()).copied());
+    let text = match (expected, state) {
+        (None, _) => "目前没有配置服务器材质包。",
+        (Some(id), Some((seen, status))) if id == seen => pack_message(status),
+        _ => pack_message(-1),
+    };
+    let _ = p.tell(host, Text::literal(text));
+}
+
 static PACKS_READY: Mutex<Option<HashMap<u128, u128>>> = Mutex::new(None);
 
 fn apply_pack_status(
@@ -244,7 +279,7 @@ fn apply_pack_status(
     }
 }
 
-pub(crate) fn pack_status(uuid: u128, pack: u128, status: i32) {
+pub(crate) fn pack_status(host: &mut dyn ServerHost, uuid: u128, pack: u128, status: i32) {
     // Keep the CONFIG -> PACKS_READY lock order used when rendering a menu. Holding CONFIG
     // here prevents a config reload from advancing the pack between checking and recording it.
     let config = CONFIG.lock().unwrap_or_else(|error| error.into_inner());
@@ -262,6 +297,21 @@ pub(crate) fn pack_status(uuid: u128, pack: u128, status: i32) {
         pack,
         status,
     );
+    drop(ready);
+    drop(config);
+    if expected != Some(pack) || !(0..=7).contains(&status) {
+        return;
+    }
+    let old = LAST_PACK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(uuid, (pack, status));
+    if old != Some((pack, status))
+        && let Some(p) = host.player(uuid)
+    {
+        let _ = p.tell(host, Text::literal(pack_message(status)));
+    }
 }
 
 fn pack_identity(offer: &mod_api::ResourcePackOffer) -> (u128, &str) {
@@ -276,6 +326,9 @@ fn pack_offer_changed(
 }
 
 pub(crate) fn forget_pack(uuid: u128) {
+    if let Some(m) = LAST_PACK.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.remove(&uuid);
+    }
     if let Some(ready) = PACKS_READY
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -321,8 +374,9 @@ fn ready_panel(uuid: u128) -> Option<Panel> {
     {
         return None;
     }
-    let city = file == "horizon-traveller-panel-v11.zip"
-        && pack.sha1 == "63a5fb47e10e1d23933465a132cbd0347885ba4b";
+    let city = (file == "horizon-traveller-panel-v12.zip" && pack.sha1 == NPC_PACK)
+        || file == "horizon-traveller-panel-v11.zip"
+            && pack.sha1 == "63a5fb47e10e1d23933465a132cbd0347885ba4b";
     Some(Panel {
         city,
         toolbar: city
@@ -346,7 +400,25 @@ pub(crate) fn offer_pack(host: &mut dyn ServerHost, uuid: u128) {
         .into_iter()
         .find(|player| player.uuid() == uuid)
     {
-        let _ = player.push_resource_pack(host, pack);
+        let id = pack.id;
+        if player.push_resource_pack(host, pack).is_err() {
+            LAST_PACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(uuid, (id, -2));
+            let _ = player.tell(host, Text::literal(pack_message(-2)));
+        } else {
+            LAST_PACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(uuid, (id, -1));
+            let _ = player.tell(
+                host,
+                Text::literal("§b[渡渡鸟] 已发送材质包邀请，输入 /packstatus 查看状态。"),
+            );
+        }
     }
 }
 
@@ -376,6 +448,7 @@ pub(crate) fn reload(host: &mut dyn ServerHost, encoded: &str) -> Result<(), Str
             // Old readiness cannot revive if a previously-used pack is enabled again.
             let mut ready = PACKS_READY.lock().unwrap_or_else(|e| e.into_inner());
             *ready = None;
+            *LAST_PACK.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         (old_pack, changed)
     };

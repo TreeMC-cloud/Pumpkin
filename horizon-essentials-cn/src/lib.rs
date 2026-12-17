@@ -202,6 +202,7 @@ impl Hooks for Mod {
         event.commands.extend([
             mod_api::Command::new("menu"),
             mod_api::Command::new("menupack"),
+            mod_api::Command::new("packstatus"),
             mod_api::Command::op("chatstyle open <player_id:word>", 2),
             mod_api::Command::op("chatstyle title <player_id:word> <value:text>", 2),
             mod_api::Command::op("chatstyle color <player_id:word> <value:text>", 2),
@@ -223,6 +224,7 @@ impl Hooks for Mod {
             mod_api::Command::op("citypost add <body:text>", 2),
             mod_api::Command::op("citypost remove <number:integer>", 2),
             mod_api::Command::op("citysite prepare", 4),
+            mod_api::Command::op("citysite staff", 4),
             mod_api::Command::op("citysite status", 4),
             mod_api::Command::op("citynpc bind <role:word>", 2),
             mod_api::Command::op("citynpc clear <role:word>", 2),
@@ -312,6 +314,7 @@ impl Hooks for Mod {
     ) {
         chat_packets::forget(event.player);
         nameplates::forget_viewer(event.player);
+        guide_npc::forget(event.player);
         menu::forget_menu(event.player, None);
         menu::forget_pack(event.player);
     }
@@ -338,10 +341,10 @@ impl Hooks for Mod {
 
     fn resource_pack_status_v2(
         &self,
-        _: &mut dyn mod_api::ServerHost,
+        host: &mut dyn mod_api::ServerHost,
         event: &mut mod_api::ResourcePackStatusV2Event<'_>,
     ) {
-        menu::pack_status(event.player, event.pack, event.status);
+        menu::pack_status(host, event.player, event.pack, event.status);
     }
 
     fn server_chat(
@@ -409,6 +412,7 @@ impl Hooks for Mod {
     fn level_tick_post(&self, host: mod_api::HostSide, event: &mut mod_api::LevelTickPostEvent) {
         if let mod_api::HostSide::Server(host) = host {
             harbor_writer::level_tick(host, event.level);
+            guide_npc::install(host, event.level);
         }
     }
 
@@ -454,6 +458,10 @@ impl Hooks for Mod {
             }
             "citysite" => {
                 if matches!(event.source, mod_api::CommandSource::Console { .. }) {
+                    if event.command.literals.get(1).is_some_and(|s| s == "staff") {
+                        guide_npc::REGISTER.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return mod_api::Flow::Cancel;
+                    }
                     let prepare = event
                         .command
                         .literals
@@ -640,6 +648,12 @@ impl Hooks for Mod {
                     menu::apply_style(host, player, name, edit);
                 } else {
                     reply_to(host, sender_player, "请输入一个或两个 #RRGGBB 颜色值。");
+                }
+                return mod_api::Flow::Cancel;
+            }
+            "packstatus" => {
+                if let Some(p) = sender_player {
+                    menu::report(host, p);
                 }
                 return mod_api::Flow::Cancel;
             }
