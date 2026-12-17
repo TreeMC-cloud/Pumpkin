@@ -287,6 +287,7 @@ pub(crate) fn forget_pack(uuid: u128) {
 
 #[derive(Clone, Copy)]
 struct Panel {
+    city: bool,
     toolbar: bool,
     badges: bool,
 }
@@ -320,12 +321,16 @@ fn ready_panel(uuid: u128) -> Option<Panel> {
     {
         return None;
     }
+    let city = file == "horizon-traveller-panel-v11.zip"
+        && pack.sha1 == "63a5fb47e10e1d23933465a132cbd0347885ba4b";
     Some(Panel {
-        toolbar: matches!(
-            file,
-            "horizon-traveller-panel-v9.zip" | "horizon-traveller-panel-v10.zip"
-        ),
-        badges: file == "horizon-traveller-panel-v10.zip",
+        city,
+        toolbar: city
+            || matches!(
+                file,
+                "horizon-traveller-panel-v9.zip" | "horizon-traveller-panel-v10.zip"
+            ),
+        badges: city || file == "horizon-traveller-panel-v10.zip",
     })
 }
 
@@ -596,7 +601,7 @@ fn main_page(admin: bool) -> Page {
             .map(|(label, line)| Button::new(label, line, icon))
     };
     let mut buttons = vec![
-        Some(Button::new("任务 · 青蘅渡", "/menu city", Icon::Quest)),
+        Some(Button::new("任务 · 渡渡鸟", "/menu city", Icon::Quest)),
         configured("/menu teleport", Icon::Travel),
         Some(Button::unavailable("商店", Icon::Shop)),
         Some(Button::unavailable("组队", Icon::Team)),
@@ -696,7 +701,20 @@ fn destination_slots(first: usize) -> impl Iterator<Item = usize> {
 
 fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str) {
     const MAIN_SLOTS: [usize; 8] = [1, 3, 5, 7, 10, 12, 14, 16];
-    let panel = page.main.then(|| ready_panel(player.uuid())).flatten();
+    let ready = ready_panel(player.uuid());
+    let custom = match key {
+        "city" => Some(0x20),
+        "pier" => Some(0x21),
+        _ => None,
+    }
+    .filter(|_| ready.is_some_and(|panel| panel.city) && page.buttons.len() == 8);
+    if custom.is_some() {
+        let admin = player.permission_level(host).is_some_and(|v| v >= 2);
+        page.buttons
+            .extend(main_page(admin).buttons.into_iter().skip(8));
+        page.main = true;
+    }
+    let panel = if page.main { ready } else { None };
     let art = panel.is_some();
     let toolbar = panel.is_some_and(|panel| panel.toolbar);
     let badges = title_pack_ready(player.uuid());
@@ -725,7 +743,11 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
     let title = if art {
         let layout =
             u32::from(page.buttons[1].is_some()) | (u32::from(page.buttons[7].is_some()) << 1);
-        panel_title(&page.title, layout, toolbar.then_some(&page.buttons[8..]))
+        panel_title(
+            &page.title,
+            custom.unwrap_or(layout),
+            toolbar.then_some(&page.buttons[8..]),
+        )
     } else if destinations {
         let mut image = Text::literal("\u{e305}\u{e306}");
         image.style.font = Some("horizon_menu:destinations".into());
@@ -1258,7 +1280,7 @@ fn information_page(guide: bool) -> Page {
             command("查看当前延迟", "/ping"),
             command("开启或关闭侧栏", "/sb"),
             command("中文指令帮助", "/help_cn"),
-            command("青蘅渡服务大厅", "/menu city"),
+            command("渡渡鸟服务大厅", "/menu city"),
             command("世界与渡口", "/menu worlds"),
             command(
                 "预览个人变量",
@@ -1322,15 +1344,16 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             "/menu homes",
         ),
         "city" => form(
-            "青蘅渡 · 服务大厅",
+            "渡渡鸟 · 服务大厅",
             "选择一位街坊，或翻开新客手册。",
             vec![
                 Button::new("报信人 · 小满｜公告栏", "/menu board", Icon::Quest),
                 Button::new("船夫 · 江远｜传送码头", "/menu pier", Icon::Travel),
-                Button::new("引路人 · 阿蘅｜问路", "/menu ferry", Icon::Player),
+                Button::new("引路人 · 小渡｜问路", "/menu ferry", Icon::Player),
                 Button::new("账房 · 沈掌柜｜金币与转账", "/menu economy", Icon::Money),
                 Button::new("驿丞 · 林舟｜安家驿站", "/menu inn", Icon::Home),
                 Button::new("初来乍到 · 新客手册", "/menu welcome", Icon::Settings),
+                command("世界与渡口", "/menu worlds"),
                 command("返回主菜单", "/menu"),
             ],
         ),
@@ -1360,7 +1383,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
                 }
                 Err(_) => note("临时公告暂不可读".into(), "请稍后重新打开公告栏。".into()),
             }
-            note("渡口告示 · 出行前".into(),"前往码头前，请先查看开放世界。青蘅渡访客入口与原主城广场分开管理，未开放时不会传送。".into());
+            note("渡口告示 · 出行前".into(),"前往码头前，请先查看开放世界。渡渡鸟新渡口入口与原主城广场分开管理，未开放时不会传送。".into());
             note(
                 "旅人守则 · 建造与交易".into(),
                 "请保留公共道路与他人建筑。转账前当面核对玩家名与金额。管理员不会索要账号密码。"
@@ -1376,15 +1399,19 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             form("小满 · 渡口公告栏", "点选告示查看全文。", actions)
         }
         "pier" => form(
-            "江远 · 传送码头",
+            "渡渡鸟 · 传送码头",
             "选好目的地再出发。",
             vec![
-                command("青蘅渡 · 访客入口", "/harbor"),
                 command("主城广场 · 原世界", "/spawn"),
-                command("生存大陆与玩家传送", "/menu teleport"),
+                destinations_page(host)
+                    .buttons
+                    .remove(1)
+                    .expect("survival card"),
+                command("玩家传送", "/menu player_teleport"),
+                command("新渡口 · 访客入口", "/harbor"),
                 command("活动世界 · 入口", "/worlds tp events"),
                 command("当前世界", "/worlds where"),
-                command("查看开放世界", "/worlds list"),
+                command("开放世界", "/worlds list"),
                 command("返回服务大厅", "/menu city"),
             ],
         ),
@@ -1400,7 +1427,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             ],
         ),
         "welcome" => form(
-            "新客手册 · 初到青蘅渡",
+            "新客手册 · 初到渡渡鸟",
             "按顺序熟悉渡口，也可以随时回来。",
             vec![
                 command("一 · 查阅渡口告示", "/menu board"),
@@ -1430,7 +1457,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             vec![
                 command("查看所在世界", "/worlds where"),
                 command("查看开放世界", "/worlds list"),
-                command("青蘅渡 · 访客入口", "/harbor"),
+                command("渡渡鸟 · 访客入口", "/harbor"),
                 command("活动世界", "/worlds tp events"),
                 command("渡口向导", "/menu ferry"),
                 command("主城广场", "/spawn"),
@@ -1443,7 +1470,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             vec![
                 command("初到此地", "/harborguide first"),
                 command("如何前往朋友身边", "/harborguide routes"),
-                command("查看青蘅渡状态", "/worlds info harbor"),
+                command("查看渡渡鸟状态", "/worlds info harbor"),
                 command("查看活动世界", "/worlds info events"),
                 command("前往码头", "/menu pier"),
                 command("返回服务大厅", "/menu city"),

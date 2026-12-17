@@ -1,6 +1,6 @@
 //! Text only. Never interpret notices as commands, chat components or placeholders.
 pub(crate) const ROLES: [(&str, &str, &str); 5] = [
-    ("guide", "引路人 · 阿蘅", "ferry"),
+    ("guide", "引路人 · 小渡", "ferry"),
     ("boat", "船夫 · 江远", "pier"),
     ("herald", "报信人 · 小满", "board"),
     ("bank", "账房 · 沈掌柜", "economy"),

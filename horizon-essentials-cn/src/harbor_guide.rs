@@ -8,10 +8,10 @@ pub(crate) fn page(topic: Option<&str>) -> Option<&'static str> {
             "【初到此地】\n① /worlds where 查看当前世界。\n② /menu teleport 自选目的地，不会替你传送。\n③ 到安全的落脚处，再用 /sethome 营地 记下来；下次输入 /home 营地。设家不等于领地保护。",
         ),
         Some("routes") => Some(
-            "【去哪里】\n/menu teleport 里可选主城广场、生存大陆或玩家传送。主城广场不是青蘅渡。\n生存大陆提示未设置时，请返回菜单选其他去处；不必反复点。\n要去朋友身边，用 /tpa 玩家名，请对方确认。",
+            "【去哪里】\n/menu teleport 里可选主城广场、生存大陆或玩家传送。主城广场不是新渡口。\n生存大陆提示未设置时，请返回菜单选其他去处；不必反复点。\n要去朋友身边，用 /tpa 玩家名，请对方确认。",
         ),
         Some("locals") => Some(
-            "【青蘅渡 · 港务簿】\n这页是文字路引，不是地图上的 NPC。实体向导须由管理员绑定村民，委托暂未开放。\n要找现在能去的地方，请打开 /menu teleport。",
+            "【渡渡鸟 · 港务簿】\n这页是文字路引，不是地图上的 NPC。实体向导须由管理员绑定村民，委托暂未开放。\n要找现在能去的地方，请打开 /menu teleport。",
         ),
         _ => None,
     }
@@ -54,7 +54,7 @@ mod tests {
     #[test]
     fn fail_closed_harbor_and_survival() {
         let t = page(Some("routes")).unwrap();
-        for s in ["不是青蘅渡", "未设置", "返回"] {
+        for s in ["不是渡渡鸟", "未设置", "返回"] {
             assert!(t.contains(s));
         }
     }

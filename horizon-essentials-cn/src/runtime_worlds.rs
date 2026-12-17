@@ -398,7 +398,7 @@ fn run(
     }
     let (name, id) = identity(name).ok_or_else(|| "§e[世界] 该名称未获登记。".to_string())?;
     if action == "visit" && (name != "harbor" || !current_public_approval(host, name)) {
-        return Err("§e[青蘅渡] 新主城尚未开放；你仍在原地。".into());
+        return Err("§e[渡渡鸟] 新主城尚未开放；你仍在原地。".into());
     }
     if action == "create" {
         let generator = match generator {
@@ -723,7 +723,7 @@ pub(crate) fn site(host: &mut dyn ServerHost, prepare: bool) -> Result<String, S
     let open = host.runtime_levels().is_open(id);
     if !prepare {
         return Ok(format!(
-            "青蘅渡 登记={} 开启={} 驻留={} 公开={} 入口={}",
+            "渡渡鸟 登记={} 开启={} 驻留={} 公开={} 入口={}",
             existing.is_some(),
             open,
             host.level(id).is_some(),
@@ -777,5 +777,5 @@ pub(crate) fn site(host: &mut dyn ServerHost, prepare: bool) -> Result<String, S
         begin(&OPENING, id, Some(expected));
     }
     edit(host, name, |w| w.auto_open = true)?;
-    Ok("私有青蘅渡已申请加载，需用 citysite status 复核。".into())
+    Ok("私有渡渡鸟已申请加载，需用 citysite status 复核。".into())
 }

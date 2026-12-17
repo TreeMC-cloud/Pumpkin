@@ -764,13 +764,13 @@ fn run_player_command<'a>(
                 }
             }
             format!(
-                "§b[服务器信息] Horizon 26.3 | 中文插件套件 v0.2.0 | 在线: {}/{}",
+                "§b[渡渡鸟] Horizon 26.3 | 中文插件套件 v0.2.0 | 在线: {}/{}",
                 count, max_p
             )
         }
         "help_cn" => concat!(
             "§e=== Horizon 中文基础指令 ===\n",
-            "§a/city §7青蘅渡服务大厅 · §a/board §7公告栏\n",
+            "§a/city §7渡渡鸟服务大厅 · §a/board §7公告栏\n",
             "§a/menu §7- 打开中文功能菜单\n",
             "§a/ping §7- 查看实时延迟 | §a/serverinfo §7- 服务器信息\n",
             "§a/spawn §7- 回主城 | §a/setspawn §7- 设主城(OP)\n",
