@@ -22,6 +22,7 @@ mod player_areas;
 mod protection;
 mod return_guard;
 mod runtime_worlds;
+mod title_shop;
 
 #[derive(Default)]
 struct PluginState {

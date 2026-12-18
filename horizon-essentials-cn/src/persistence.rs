@@ -25,12 +25,29 @@ pub(crate) struct SavedState {
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub(crate) harbor_visits: HashMap<u128, u8>,
     pub(crate) balances: HashMap<u128, i64>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) bought_titles: HashMap<u128, HashSet<String>>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) worn_titles: HashMap<u128, String>,
     pub(crate) sidebar_hidden: HashSet<u128>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub(crate) runtime_worlds: HashMap<String, crate::runtime_worlds::WorldRecord>,
 }
 
 impl SavedState {
+    pub(crate) fn owns_title(&self, uuid: u128, key: &str) -> bool {
+        self.bought_titles
+            .get(&uuid)
+            .is_some_and(|items| items.contains(key))
+    }
+
+    pub(crate) fn worn_title(&self, uuid: u128) -> Option<&'static str> {
+        let key = self.worn_titles.get(&uuid)?;
+        self.owns_title(uuid, key)
+            .then(|| crate::title_shop::label(key))
+            .flatten()
+    }
+
     pub(crate) fn balance(&self, uuid: u128) -> i64 {
         self.balances.get(&uuid).copied().unwrap_or(100)
     }

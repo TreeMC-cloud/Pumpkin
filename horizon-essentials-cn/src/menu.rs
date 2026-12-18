@@ -1,5 +1,6 @@
 use crate::chat_style::{self, Edit};
 use crate::menu_footer;
+mod shop;
 use crate::sidebar_profile::{Builder as SidebarProfileBuilder, Profile as SidebarProfile};
 use mod_api::{Compound, PlayerRef, ServerHost, Tag, Text};
 use std::collections::HashMap;
@@ -579,6 +580,7 @@ static ICON_KEYS: OnceLock<[mod_api::ItemKey; Icon::ITEMS.len()]> = OnceLock::ne
 
 #[derive(Clone)]
 enum Action {
+    Shop(crate::title_shop::Action),
     Run(String),
     Prompt { usage: String, back: Option<String> },
     PageInfo(String),
@@ -694,7 +696,7 @@ fn main_page(admin: bool) -> Page {
     let mut buttons = vec![
         Some(Button::new("任务 · 渡渡鸟", "/menu city", Icon::Quest)),
         configured("/menu teleport", Icon::Travel),
-        Some(Button::unavailable("商店", Icon::Shop)),
+        Some(Button::new("商店 · 聊天称号", "/menu shop", Icon::Shop)),
         Some(Button::unavailable("组队", Icon::Team)),
         Some(Button::unavailable("公会", Icon::Guild)),
         Some(Button::unavailable("好友", Icon::Player)),
@@ -976,6 +978,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
             continue;
         };
         let hint = match &button.action {
+            Action::Shop(action) => shop::hint(*action),
             Action::Unavailable => "尚未开放",
             Action::Notice(message) => *message,
             Action::ReadOnly => "仅显示当前状态，不会修改称号",
@@ -1079,6 +1082,7 @@ pub(crate) fn click(host: &mut dyn ServerHost, event: &mod_api::MenuClickedEvent
         return;
     };
     match action {
+        Action::Shop(action) => shop::click(host, player, action),
         Action::Run(line) if line == "/menu" => open(host, player, "main"),
         Action::Run(line) if line.starts_with("/menu ") && line != "/menu clock" => {
             open(host, player, &line[6..])
@@ -1405,6 +1409,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
         .is_some_and(|level| level >= 2);
     let page = match key {
         "main" => main_page(admin),
+        "shop" => shop::catalog(host, player),
         "homes" => form(
             "我的家园",
             "默认家与命名家可以分别保存。",
