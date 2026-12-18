@@ -228,6 +228,7 @@ mod sidebar_menu_config_tests {
 
 pub(crate) const NPC_PACK: &str = "06c02bb1be5e66c13685c749d62ec583064ba794";
 pub(crate) const V13_PACK: &str = "6b4370223258226ee51b81ad957cba4176ba5c08";
+const V14_PACK: &str = "379a6e9ddc57f8afb4dd221e8210b0c0abc98753";
 static LAST_PACK: Mutex<Option<HashMap<u128, (u128, i32)>>> = Mutex::new(None);
 fn pack_message(status: i32) -> &'static str {
     match status {
@@ -358,7 +359,7 @@ pub(crate) fn title_pack_ready(uuid: u128) -> bool {
 pub(crate) fn npc_badge_ready(uuid: u128) -> bool {
     matches!(
         applied_pack_sha1(uuid).as_deref(),
-        Some(NPC_PACK) | Some(V13_PACK)
+        Some(NPC_PACK) | Some(V13_PACK) | Some(V14_PACK)
     )
 }
 
@@ -387,7 +388,8 @@ fn ready_panel(uuid: u128) -> Option<Panel> {
     {
         return None;
     }
-    let submenus = file == "horizon-traveller-panel-v13.zip" && pack.sha1 == V13_PACK;
+    let submenus = (file == "horizon-traveller-panel-v13.zip" && pack.sha1 == V13_PACK)
+        || (file == "horizon-traveller-panel-v14.zip" && pack.sha1 == V14_PACK);
     let city = submenus
         || (file == "horizon-traveller-panel-v12.zip" && pack.sha1 == NPC_PACK)
         || file == "horizon-traveller-panel-v11.zip"
