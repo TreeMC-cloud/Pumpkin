@@ -1,5 +1,5 @@
 //! Only the reserved, per-player harbor bars belong to this plugin.
-use crate::{city, persistence};
+use crate::{city, lantern, persistence};
 use mod_api::{BossBarColor, PlayerRef, ServerHost, Text};
 use std::collections::HashMap;
 
@@ -17,7 +17,8 @@ pub(crate) fn refresh(host: &mut dyn ServerHost, visitors: &[PlayerRef]) {
                 let id = player.uuid();
                 if !state.sidebar_hidden.contains(&id) {
                     let mask = state.harbor_visits.get(&id).copied().unwrap_or_default();
-                    wanted.insert(city::quest_bar_id(id), (player, mask));
+                    let step = state.lantern_steps.get(&id).copied().unwrap_or_default();
+                    wanted.insert(city::quest_bar_id(id), (player, mask, step));
                 }
             }
         });
@@ -28,13 +29,13 @@ pub(crate) fn refresh(host: &mut dyn ServerHost, visitors: &[PlayerRef]) {
         if !city::owns_bar(&id) {
             continue;
         }
-        if let Some(&(player, mask)) = wanted.get(&id)
+        if let Some(&(player, mask, step)) = wanted.get(&id)
             && bar
                 .players(host)
                 .is_some_and(|players| players.len() == 1 && players[0].uuid() == player.uuid())
         {
             wanted.remove(&id);
-            let (value, title) = city::quest_bar(mask);
+            let (value, title) = lantern::active_bar(step).unwrap_or_else(|| city::quest_bar(mask));
             if bar.value(host) != Some(value)
                 || bar
                     .name(host)
@@ -50,8 +51,8 @@ pub(crate) fn refresh(host: &mut dyn ServerHost, visitors: &[PlayerRef]) {
             bar.remove(host);
         }
     }
-    for (id, (player, mask)) in wanted {
-        let (value, title) = city::quest_bar(mask);
+    for (id, (player, mask, step)) in wanted {
+        let (value, title) = lantern::active_bar(step).unwrap_or_else(|| city::quest_bar(mask));
         if let Ok(Some(bar)) = host.create_boss_bar(&id, Text::literal(title)) {
             bar.set_max(host, 5);
             bar.set_value(host, value);

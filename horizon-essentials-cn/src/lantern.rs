@@ -16,6 +16,18 @@ pub(crate) fn advance(step: u8, [x, y, z]: [f64; 3]) -> bool {
         && (z - f64::from(bz) - 0.5).abs() <= 0.75
 }
 
+// Leave the regular visitor bar in place before the first stop and after the story.
+pub(crate) fn active_bar(step: u8) -> Option<(i32, String)> {
+    if step == 0 {
+        return None;
+    }
+    let &(x, z, name) = LIGHTS.get(usize::from(step))?;
+    Some((
+        i32::from(step),
+        format!("雾港巡灯 {step}/5 · {name} ({x}, {z}) · /lantern"),
+    ))
+}
+
 pub(crate) fn hint(step: u8) -> String {
     if step == 5 {
         return "【雾港巡灯 5/5】五盏灯连成了归航的路。雾里传来两声短笛，小渡接住最后一班船抛来的缆绳。再用 /lantern 可重读结局。".into();
@@ -31,6 +43,19 @@ pub(crate) fn hint(step: u8) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bar_tracks_the_next_light_only_during_the_walk() {
+        for step in [0, 5, 6, 255] {
+            assert_eq!(active_bar(step), None);
+        }
+        for step in 1..=4 {
+            let (value, line) = active_bar(step).unwrap();
+            let (x, z, name) = LIGHTS[usize::from(step)];
+            assert_eq!(value, i32::from(step));
+            assert!(line.contains(&format!("{name} ({x}, {z})")));
+            assert!(line.contains("/lantern"));
+        }
+    }
     #[test]
     fn ordered_route_and_replay() {
         for (i, &(x, z, _)) in LIGHTS.iter().enumerate() {
