@@ -22,6 +22,10 @@ pub(crate) fn hostile(kind: &str) -> bool {
     )
 }
 
+pub(crate) fn sheltered(kind: &str) -> bool {
+    matches!(kind, "minecraft:player" | "minecraft:villager")
+}
+
 pub(crate) fn harbor_hit(cause: &str) -> bool {
     matches!(
         cause,
@@ -49,6 +53,10 @@ mod tests {
     use super::*;
     #[test]
     fn harbor_scope() {
+        assert!(sheltered("minecraft:player"));
+        assert!(sheltered("minecraft:villager"));
+        assert!(!sheltered("minecraft:iron_golem"));
+        assert!(!sheltered("minecraft:zombie"));
         for kind in [
             "minecraft:spider",
             "minecraft:skeleton",

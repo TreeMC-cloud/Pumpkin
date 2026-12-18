@@ -477,6 +477,34 @@ impl Hooks for Mod {
         }
     }
 
+    fn living_change_target(
+        &self,
+        host: &dyn mod_api::Host,
+        event: &mut mod_api::LivingChangeTargetEvent<'_>,
+    ) -> mod_api::Flow {
+        let Some(target) = *event.new_target else {
+            return mod_api::Flow::Continue;
+        };
+        let mob = event.mob.entity();
+        let Some(city) = host.level(protection::CITY) else {
+            return mod_api::Flow::Continue;
+        };
+        if mob.level(host) == Some(city)
+            && target.entity().level(host) == Some(city)
+            && mob
+                .kind(host)
+                .is_some_and(|kind| return_guard::hostile(&kind.id(host)))
+            && target
+                .entity()
+                .kind(host)
+                .is_some_and(|kind| return_guard::sheltered(&kind.id(host)))
+        {
+            // Cancelling retains the old target. Clear the replacement instead.
+            *event.new_target = None;
+        }
+        mod_api::Flow::Continue
+    }
+
     fn living_incoming_damage(
         &self,
         _: &mut dyn mod_api::LevelRandomHost,
