@@ -1115,26 +1115,27 @@ fn run_player_command<'a>(
                 reply_to(host, None, "§c[错误] 仅玩家可执行此指令。");
                 return mod_api::Flow::Cancel;
             };
-            if !survival && runtime_worlds::city_configured(host) {
+            let fixed_city = runtime_worlds::city_configured(host);
+            if !survival && fixed_city {
                 let msg =
                     runtime_worlds::command(host, Some(p), "visit", Some("harbor"), None, None);
                 reply_to(host, Some(p), &msg);
                 return mod_api::Flow::Cancel;
             }
-            if survival
-                && runtime_worlds::city_configured(host)
-                && let Err(why) = protection::ready(host, false)
-            {
-                reply_to(host, Some(p), &why);
-                return mod_api::Flow::Cancel;
-            }
-            let target = match persistence::read(host, |data| {
-                if survival {
-                    data.survival.clone()
-                } else {
-                    data.spawn.clone()
-                }
-            }) {
+            // A commissioned harbor only checks RETURN. Never send a player to
+            // a different saved coordinate using that pad's readiness result.
+            let saved = if fixed_city {
+                Ok(None)
+            } else {
+                persistence::read(host, |data| {
+                    if survival {
+                        data.survival.clone()
+                    } else {
+                        data.spawn.clone()
+                    }
+                })
+            };
+            let target = match saved {
                 Ok(Some(target)) => target,
                 Ok(None) => match protection::ready(host, false) {
                     Ok(()) => SavedPos {

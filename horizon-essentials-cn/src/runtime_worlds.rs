@@ -585,7 +585,7 @@ fn run(
         "unpublish" => {
             edit(host, name, |r| r.public = false)?;
             Ok(format!(
-                "§a[世界] {name} 入口已暂停。里面的玩家仍可用 /spawn 返回。"
+                "§a[世界] {name} 入口已暂停。里面的玩家仍可用 /survival 返回生存大陆。"
             ))
         }
         "tp" | "visit" => {
@@ -632,7 +632,7 @@ fn run(
             }
             if p.entity().teleport_to_level(host, id, at.pos, None) {
                 Ok(
-                    "§a[世界] 已受理传送。落地后可用 /worlds where 确认，/spawn 返回原生存世界。"
+                    "§a[世界] 已受理传送。落地后可用 /worlds where 确认，/survival 返回生存大陆。"
                         .to_string(),
                 )
             } else {
