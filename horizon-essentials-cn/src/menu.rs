@@ -229,6 +229,7 @@ mod sidebar_menu_config_tests {
 pub(crate) const NPC_PACK: &str = "06c02bb1be5e66c13685c749d62ec583064ba794";
 pub(crate) const V13_PACK: &str = "6b4370223258226ee51b81ad957cba4176ba5c08";
 const V14_PACK: &str = "379a6e9ddc57f8afb4dd221e8210b0c0abc98753";
+const V15_PACK: &str = "f6ec17ad6853f66b8d1610116d4fbab846b45cce";
 use crate::pack_trace::Attempt;
 static LAST_PACK: Mutex<Option<HashMap<u128, Attempt>>> = Mutex::new(None);
 
@@ -360,6 +361,7 @@ pub(crate) fn forget_pack(uuid: u128) {
 struct Panel {
     city: bool,
     submenus: bool,
+    board: bool,
     toolbar: bool,
     badges: bool,
 }
@@ -371,7 +373,7 @@ pub(crate) fn title_pack_ready(uuid: u128) -> bool {
 pub(crate) fn npc_badge_ready(uuid: u128) -> bool {
     matches!(
         applied_pack_sha1(uuid).as_deref(),
-        Some(NPC_PACK) | Some(V13_PACK) | Some(V14_PACK)
+        Some(NPC_PACK) | Some(V13_PACK) | Some(V14_PACK) | Some(V15_PACK)
     )
 }
 
@@ -400,13 +402,16 @@ fn ready_panel(uuid: u128) -> Option<Panel> {
     {
         return None;
     }
-    let submenus = (file == "horizon-traveller-panel-v13.zip" && pack.sha1 == V13_PACK)
+    let board = file == "horizon-traveller-panel-v15.zip" && pack.sha1 == V15_PACK;
+    let submenus = board
+        || (file == "horizon-traveller-panel-v13.zip" && pack.sha1 == V13_PACK)
         || (file == "horizon-traveller-panel-v14.zip" && pack.sha1 == V14_PACK);
     let city = submenus
         || (file == "horizon-traveller-panel-v12.zip" && pack.sha1 == NPC_PACK)
         || file == "horizon-traveller-panel-v11.zip"
             && pack.sha1 == "63a5fb47e10e1d23933465a132cbd0347885ba4b";
     Some(Panel {
+        board,
         city,
         submenus,
         toolbar: city
@@ -800,6 +805,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
     const MAIN_SLOTS: [usize; 8] = [1, 3, 5, 7, 10, 12, 14, 16];
     let ready = ready_panel(player.uuid());
     let custom = match key {
+        "board" if ready.is_some_and(|panel| panel.board) => Some(0x2B),
         "city" if ready.is_some_and(|panel| panel.city) => Some(0x20),
         "pier" if ready.is_some_and(|panel| panel.city) => Some(0x21),
         "homes" if ready.is_some_and(|panel| panel.submenus) => Some(0x22),
@@ -1460,7 +1466,8 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
                 command("返回主菜单", "/menu"),
             ],
         ),
-        "board" => {
+        "board" | "bulletins" => {
+            let illustrated = ready_panel(player.uuid()).is_some_and(|panel| panel.board);
             let mut actions = Vec::new();
             let mut note = |label: String, text: String| {
                 actions.push(Button {
@@ -1469,37 +1476,56 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
                     action: Action::PageInfo(text),
                 })
             };
-            match crate::persistence::read(host, |s| s.notices.clone()) {
-                Ok(items) => {
-                    for (i, item) in items.iter().take(6).enumerate() {
-                        if let Some(t) = crate::city::notice(item) {
-                            note(
-                                format!(
-                                    "第 {} 号 · {}",
-                                    i + 1,
-                                    t.chars().take(14).collect::<String>()
-                                ),
-                                t,
-                            );
+            if key == "bulletins" || !illustrated {
+                match crate::persistence::read(host, |s| s.notices.clone()) {
+                    Ok(items) => {
+                        for (i, item) in items.iter().take(6).enumerate() {
+                            if let Some(t) = crate::city::notice(item) {
+                                note(
+                                    format!(
+                                        "第 {} 号 · {}",
+                                        i + 1,
+                                        t.chars().take(14).collect::<String>()
+                                    ),
+                                    t,
+                                );
+                            }
                         }
                     }
+                    Err(_) => note("临时公告暂不可读".into(), "请稍后重新打开公告栏。".into()),
                 }
-                Err(_) => note("临时公告暂不可读".into(), "请稍后重新打开公告栏。".into()),
             }
-            note("渡口告示 · 出行前".into(),"输入 /spawn 或 /harbor 可到渡渡鸟主城广场。回生存大陆请用 /survival。想去其他世界，先点下方「查看开放世界」。".into());
-            note(
+            if key == "bulletins" {
+                if actions.is_empty() {
+                    actions.push(Button {
+                        label: "暂无快讯".into(),
+                        icon: Icon::Quest,
+                        action: Action::PageInfo("小满还没有收到新消息，稍后再来看看吧。".into()),
+                    });
+                }
+                actions.push(command("返回公告栏", "/menu board"));
+                form("小满 · 渡口快讯", "点选快讯查看全文。", actions)
+            } else {
+                note("渡口告示 · 出行前".into(),"输入 /spawn 或 /harbor 可到渡渡鸟主城广场。回生存大陆请用 /survival。想去其他世界，先点下方「查看开放世界」。".into());
+                note(
                 "旅人守则 · 建造与交易".into(),
                 "请保留公共道路与他人建筑。转账前当面核对玩家名与金额。管理员不会索要账号密码。"
                     .into(),
             );
-            note(
-                "雾港巡灯 · 故事预告".into(),
-                "薄雾漫过渡口，守灯人正在寻找失落的灯笼。活动尚未开始，开放时间以新公告为准。"
-                    .into(),
-            );
-            actions.push(command("查看开放世界", "/worlds list"));
-            actions.push(command("返回服务大厅", "/menu city"));
-            form("小满 · 渡口公告栏", "点选告示查看全文。", actions)
+                note(
+                    "雾港巡灯 · 故事预告".into(),
+                    "薄雾漫过渡口，守灯人正在寻找失落的灯笼。活动尚未开始，开放时间以新公告为准。"
+                        .into(),
+                );
+                if illustrated {
+                    actions.push(command("查看渡口快讯", "/menu bulletins"));
+                    actions.push(command("传送码头", "/menu pier"));
+                    actions.push(command("新客手册", "/menu welcome"));
+                }
+                actions.push(command("查看开放世界", "/worlds list"));
+                actions.push(command("返回服务大厅", "/menu city"));
+                form("小满 · 渡口公告栏", "点选告示查看全文。", actions)
+            }
         }
         "pier" => form(
             "渡渡鸟 · 传送码头",
