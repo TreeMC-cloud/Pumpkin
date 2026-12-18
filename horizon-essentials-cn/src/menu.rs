@@ -590,6 +590,7 @@ static ICON_KEYS: OnceLock<[mod_api::ItemKey; Icon::ITEMS.len()]> = OnceLock::ne
 #[derive(Clone)]
 enum Action {
     Shop(crate::title_shop::Action),
+    Patrol,
     Run(String),
     Prompt { usage: String, back: Option<String> },
     PageInfo(String),
@@ -989,6 +990,7 @@ fn show(host: &mut dyn ServerHost, player: PlayerRef, mut page: Page, key: &str)
         };
         let hint = match &button.action {
             Action::Shop(action) => shop::hint(*action),
+            Action::Patrol => "查看下一盏灯，站在灯下可登记",
             Action::Unavailable => "尚未开放",
             Action::Notice(message) => *message,
             Action::ReadOnly => "仅显示当前状态，不会修改称号",
@@ -1093,6 +1095,10 @@ pub(crate) fn click(host: &mut dyn ServerHost, event: &mod_api::MenuClickedEvent
     };
     match action {
         Action::Shop(action) => shop::click(host, player, action),
+        Action::Patrol => {
+            host.close_menu(event.uuid);
+            crate::patrol(host, player);
+        }
         Action::Run(line) if line == "/menu" => open(host, player, "main"),
         Action::Run(line) if line.starts_with("/menu ") && line != "/menu clock" => {
             open(host, player, &line[6..])
@@ -1512,11 +1518,11 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
                 "请保留公共道路与他人建筑。转账前当面核对玩家名与金额。管理员不会索要账号密码。"
                     .into(),
             );
-                note(
-                    "雾港巡灯 · 故事预告".into(),
-                    "薄雾漫过渡口，守灯人正在寻找失落的灯笼。活动尚未开始，开放时间以新公告为准。"
-                        .into(),
-                );
+                actions.push(Button {
+                    label: "雾港巡灯 · 查看线索或登记".into(),
+                    icon: Icon::Quest,
+                    action: Action::Patrol,
+                });
                 if illustrated {
                     actions.push(command("查看渡口快讯", "/menu bulletins"));
                     actions.push(command("传送码头", "/menu pier"));

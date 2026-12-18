@@ -18,6 +18,7 @@ mod daily;
 mod guide_npc;
 mod harbor_bounds;
 mod harbor_guide;
+mod lantern;
 mod persistence;
 mod player_areas;
 mod protection;
@@ -230,6 +231,7 @@ impl Hooks for Mod {
             mod_api::Command::op("setsurvival", 2),
             mod_api::Command::new("city"),
             mod_api::Command::new("board"),
+            mod_api::Command::new("lantern"),
             mod_api::Command::op("citypost add <body:text>", 2),
             mod_api::Command::op("citypost remove <number:integer>", 2),
             mod_api::Command::op("citysite prepare", 4),
@@ -659,6 +661,12 @@ impl Hooks for Mod {
             _ => None,
         };
         match cmd {
+            "lantern" => {
+                if let Some(p) = sender_player {
+                    patrol(host, p);
+                }
+                return mod_api::Flow::Cancel;
+            }
             "city" | "board" => {
                 if let Some(p) = sender_player {
                     menu::open(host, p, cmd);
@@ -1029,6 +1037,36 @@ fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerR
 fn player_dimension(host: &dyn mod_api::ServerHost, player: mod_api::PlayerRef) -> Option<String> {
     // The pinned SDK generates this read on PlayerRef, not on the Players service.
     player.dimension(host).map(|id| id.to_string())
+}
+
+fn patrol(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerRef) {
+    let id = player.uuid();
+    let result = (|| -> Result<String, String> {
+        if player_dimension(host, player).as_deref() != Some(protection::CITY) {
+            return Ok(
+                "【雾港巡灯】先用 /harbor 前往主城，再输入 /lantern 寻找第一盏未点亮的灯。".into(),
+            );
+        }
+        let pos = player
+            .entity()
+            .position(host)
+            .ok_or("暂时无法确认位置，请稍后再试。")?;
+        let step = persistence::read(host, |s| {
+            s.lantern_steps.get(&id).copied().unwrap_or_default()
+        })?;
+        if !lantern::advance(step, pos) {
+            return Ok(lantern::hint(step));
+        }
+        persistence::change(host, |s| {
+            let n = s.lantern_steps.entry(id).or_default();
+            if !lantern::advance(*n, pos) {
+                return Err(lantern::hint(*n));
+            }
+            *n += 1;
+            Ok(format!("灯火已记入巡灯簿。{}", lantern::hint(*n)))
+        })
+    })();
+    let _ = player.tell(host, mod_api::Text::literal(result.unwrap_or_else(|e| e)));
 }
 
 fn vanilla_player_position(

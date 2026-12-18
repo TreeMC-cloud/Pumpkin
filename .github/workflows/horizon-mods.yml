@@ -53,7 +53,7 @@ jobs:
           echo "fingerprint=$(sha256sum "$RUNNER_TEMP/horizon-rustc-version" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Check harbor quest and handbook
         run: |
-          for module in city harbor_guide return_guard harbor_bounds player_areas title_shop daily pack_trace; do
+          for module in city harbor_guide lantern return_guard harbor_bounds player_areas title_shop daily pack_trace; do
             rustup run "$HORIZON_RUST" rustc --edition 2024 --test "horizon-essentials-cn/src/$module.rs" -o "$RUNNER_TEMP/$module"
             "$RUNNER_TEMP/$module"
           done
