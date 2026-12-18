@@ -1322,7 +1322,7 @@ fn destinations_page(_host: &dyn ServerHost) -> Page {
             command("渡渡鸟主城", "/harbor"),
             command("生存大陆", "/survival"),
             command("玩家传送", "/menu player_teleport"),
-            command("原世界主城", "/spawn"),
+            command("回主城 · /spawn", "/spawn"),
             command("活动世界", "/worlds tp events"),
             command("世界与渡口", "/menu worlds"),
             command("传送码头", "/menu pier"),
@@ -1486,7 +1486,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
                 }
                 Err(_) => note("临时公告暂不可读".into(), "请稍后重新打开公告栏。".into()),
             }
-            note("渡口告示 · 出行前".into(),"前往码头前，请先查看开放世界。渡渡鸟新渡口入口与原主城广场分开管理，未开放时不会传送。".into());
+            note("渡口告示 · 出行前".into(),"输入 /spawn 或 /harbor 可到渡渡鸟主城广场。回生存大陆请用 /survival。想去其他世界，先点下方「查看开放世界」。".into());
             note(
                 "旅人守则 · 建造与交易".into(),
                 "请保留公共道路与他人建筑。转账前当面核对玩家名与金额。管理员不会索要账号密码。"
@@ -1505,13 +1505,13 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             "渡渡鸟 · 传送码头",
             "选好目的地再出发。",
             vec![
-                command("主城广场 · 原世界", "/spawn"),
+                command("主城广场 · /spawn", "/spawn"),
                 destinations_page(host)
                     .buttons
                     .remove(1)
                     .expect("survival card"),
                 command("玩家传送", "/menu player_teleport"),
-                command("新渡口 · 访客入口", "/harbor"),
+                command("渡口入口 · /harbor", "/harbor"),
                 command("活动世界 · 入口", "/worlds tp events"),
                 command("当前世界", "/worlds where"),
                 command("开放世界", "/worlds list"),
@@ -1564,7 +1564,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
             "传送前会检查目标世界和落点。",
             vec![
                 command("渡渡鸟 · 主城广场", "/harbor"),
-                command("原世界主城广场", "/spawn"),
+                command("回主城广场 · /spawn", "/spawn"),
                 command("活动世界", "/worlds tp events"),
                 command("查看所在世界", "/worlds where"),
                 command("查看开放世界", "/worlds list"),

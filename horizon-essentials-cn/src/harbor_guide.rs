@@ -8,7 +8,7 @@ pub(crate) fn page(topic: Option<&str>) -> Option<&'static str> {
             "【初到此地】\n① /worlds where 查看当前世界。\n② /menu teleport 自选目的地，不会替你传送。\n③ 到安全的落脚处，再用 /sethome 营地 记下来；下次输入 /home 营地。设家不等于领地保护。",
         ),
         Some("routes") => Some(
-            "【去哪里】\n/menu teleport 里可选主城广场、生存大陆或玩家传送。主城广场不是新渡口。\n生存大陆提示未设置时，请返回菜单选其他去处；不必反复点。\n要去朋友身边，用 /tpa 玩家名，请对方确认。",
+            "【去哪里】\n/menu teleport 里可选主城广场、生存大陆或玩家传送。/spawn 和 /harbor 都到渡渡鸟主城广场。用 /survival 返回生存大陆。\n生存大陆提示未设置时，请返回菜单选其他去处；不必反复点。\n要去朋友身边，用 /tpa 玩家名，请对方确认。",
         ),
         Some("locals") => Some(
             "【渡渡鸟 · 港务簿】\n用 /harbor 前往渡渡鸟主城，主手右键拜访五位街坊，集齐印章可获聊天称号「渡口熟客」。",
@@ -54,7 +54,14 @@ mod tests {
     #[test]
     fn fail_closed_harbor_and_survival() {
         let t = page(Some("routes")).unwrap();
-        for s in ["不是新渡口", "未设置", "返回"] {
+        for s in [
+            "/spawn",
+            "/harbor",
+            "主城广场",
+            "/survival",
+            "未设置",
+            "返回",
+        ] {
             assert!(t.contains(s));
         }
     }
