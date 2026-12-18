@@ -229,7 +229,16 @@ mod sidebar_menu_config_tests {
 pub(crate) const NPC_PACK: &str = "06c02bb1be5e66c13685c749d62ec583064ba794";
 pub(crate) const V13_PACK: &str = "6b4370223258226ee51b81ad957cba4176ba5c08";
 const V14_PACK: &str = "379a6e9ddc57f8afb4dd221e8210b0c0abc98753";
-static LAST_PACK: Mutex<Option<HashMap<u128, (u128, i32)>>> = Mutex::new(None);
+use crate::pack_trace::Attempt;
+static LAST_PACK: Mutex<Option<HashMap<u128, Attempt>>> = Mutex::new(None);
+
+fn track_offer(uuid: u128, pack: u128, sent: bool) {
+    LAST_PACK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(uuid, Attempt::begin(pack, if sent { -1 } else { -2 }));
+}
 fn pack_message(status: i32) -> &'static str {
     match status {
         0 => "§a[渡渡鸟] 材质包已加载。输入 /city 打开图片菜单。",
@@ -257,7 +266,7 @@ pub(crate) fn report(host: &mut dyn ServerHost, p: PlayerRef) {
         .and_then(|m| m.get(&p.uuid()).copied());
     let text = match (expected, state) {
         (None, _) => "目前没有配置服务器材质包。",
-        (Some(id), Some((seen, status))) if id == seen => pack_message(status),
+        (Some(id), Some(attempt)) if id == attempt.pack => pack_message(attempt.status),
         _ => pack_message(-1),
     };
     let _ = p.tell(host, Text::literal(text));
@@ -301,21 +310,22 @@ pub(crate) fn pack_status(host: &mut dyn ServerHost, uuid: u128, pack: u128, sta
         status,
     );
     drop(ready);
-    drop(config);
     if expected != Some(pack) || !(0..=7).contains(&status) {
         return;
     }
-    let old = LAST_PACK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(uuid, (pack, status));
-    if old != Some((pack, status)) {
-        crate::pack_trace::record(pack, status);
-    }
-    if old != Some((pack, status))
-        && let Some(p) = host.player(uuid)
-    {
+    let changed = {
+        let mut last = LAST_PACK.lock().unwrap_or_else(|e| e.into_inner());
+        let attempts = last.get_or_insert_with(HashMap::new);
+        match attempts.get_mut(&uuid) {
+            Some(a) if a.pack == pack => a.update(status),
+            _ => {
+                attempts.insert(uuid, Attempt::begin(pack, status));
+                true
+            }
+        }
+    };
+    drop(config);
+    if changed && let Some(p) = host.player(uuid) {
         let _ = p.tell(host, Text::literal(pack_message(status)));
     }
 }
@@ -333,7 +343,9 @@ fn pack_offer_changed(
 
 pub(crate) fn forget_pack(uuid: u128) {
     if let Some(m) = LAST_PACK.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        m.remove(&uuid);
+        if let Some(attempt) = m.remove(&uuid) {
+            attempt.finish();
+        }
     }
     if let Some(ready) = PACKS_READY
         .lock()
@@ -419,21 +431,11 @@ pub(crate) fn offer_pack(host: &mut dyn ServerHost, uuid: u128) {
         .find(|player| player.uuid() == uuid)
     {
         let id = pack.id;
-        if player.push_resource_pack(host, pack).is_err() {
-            crate::pack_trace::record(id, -2);
-            LAST_PACK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert_with(HashMap::new)
-                .insert(uuid, (id, -2));
+        let sent = player.push_resource_pack(host, pack).is_ok();
+        track_offer(uuid, id, sent);
+        if !sent {
             let _ = player.tell(host, Text::literal(pack_message(-2)));
         } else {
-            LAST_PACK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert_with(HashMap::new)
-                .insert(uuid, (id, -1));
-            crate::pack_trace::record(id, -1);
             let _ = player.tell(
                 host,
                 Text::literal("§b[渡渡鸟] 已发送材质包邀请，输入 /packstatus 查看状态。"),
@@ -479,7 +481,7 @@ pub(crate) fn reload(host: &mut dyn ServerHost, encoded: &str) -> Result<(), Str
             }
             if let Some(new) = &new_pack {
                 let result = player.push_resource_pack(host, new.clone());
-                crate::pack_trace::record(new.id, if result.is_ok() { -1 } else { -2 });
+                track_offer(player.uuid(), new.id, result.is_ok());
             }
         }
     }
