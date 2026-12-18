@@ -52,7 +52,7 @@ pub(super) fn catalog(host: &dyn ServerHost, player: PlayerRef) -> Page {
         ));
         page(
             &format!("渡口商店 · 余额 {} 金币", s.balance(id)),
-            "聊天称号永久绑定，已购可免费切换。",
+            "称号永久绑定，聊天和头顶同步显示，已购可免费切换。",
             buttons,
         )
     })
@@ -95,7 +95,7 @@ pub(super) fn click(host: &mut dyn ServerHost, player: PlayerRef, choice: Choice
     if let Choice::Review(o) = choice {
         let mut confirm = form(
             &format!("购买「{}」？", o.title),
-            "仅用于聊天，确认后立即佩戴。",
+            "确认后立即佩戴，聊天和头顶同步显示。",
             vec![command("取消并返回商店", "/menu shop")],
         );
         // Never put confirmation under a catalog item (slots 0..=2).

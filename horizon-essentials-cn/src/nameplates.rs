@@ -23,8 +23,9 @@ pub(crate) fn refresh(host: &mut dyn ServerHost, players: &[PlayerRef]) {
         .iter()
         .filter_map(|player| {
             let username = player.name(host)?;
-            let title = crate::chat_style::get(&username).title;
-            (!title.is_empty()).then_some((player.uuid(), username, title))
+            let custom = crate::chat_style::get(&username).title;
+            let title = crate::persistence::display_title(host, player.uuid(), &custom);
+            (!title.is_empty()).then(|| (player.uuid(), username, title.to_owned()))
         })
         .collect();
 
@@ -45,8 +46,7 @@ pub(crate) fn refresh(host: &mut dyn ServerHost, players: &[PlayerRef]) {
     let viewers = viewers.get_or_insert_with(HashMap::new);
     for &viewer in players {
         let graphics = crate::menu::title_pack_ready(viewer.uuid());
-        let npc_graphics =
-            crate::menu::npc_badge_ready(viewer.uuid());
+        let npc_graphics = crate::menu::npc_badge_ready(viewer.uuid());
         let visible = viewers.entry(viewer.uuid()).or_default();
         visible.retain(|&uuid, _| {
             if titled.iter().any(|(id, _, _)| *id == uuid) {

@@ -56,6 +56,20 @@ impl SavedState {
 }
 
 const FILE: &str = "player-data-v1.json";
+
+pub(crate) fn display_title<'a>(host: &dyn ServerHost, id: u128, custom: &'a str) -> &'a str {
+    if !custom.is_empty() {
+        return custom;
+    }
+    read(host, |s| {
+        crate::city::display_title(
+            custom,
+            s.worn_title(id),
+            s.harbor_visits.get(&id).copied().unwrap_or_default(),
+        )
+    })
+    .unwrap_or(custom)
+}
 static STORE: Mutex<Option<SavedState>> = Mutex::new(None);
 
 fn storage_error(error: impl std::fmt::Display) -> String {

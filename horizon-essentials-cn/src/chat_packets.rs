@@ -110,23 +110,7 @@ pub(crate) fn remember(host: &dyn ServerHost, event: &ServerChatEvent<'_>) {
     let prefix = Text::literal("")
         .append(colored(format!("{symbol} "), "white"))
         .append(colored(format!("[{world}] "), color));
-    let title = if style.title.is_empty() {
-        crate::persistence::read(host, |s| {
-            s.worn_title(event.player).unwrap_or_else(|| {
-                if s.harbor_visits
-                    .get(&event.player)
-                    .is_some_and(|m| crate::city::complete(*m))
-                {
-                    crate::city::REGULAR
-                } else {
-                    ""
-                }
-            })
-        })
-        .unwrap_or("")
-    } else {
-        style.title.as_str()
-    };
+    let title = crate::persistence::display_title(host, event.player, &style.title);
     let sender_name = |graphics| {
         let mut prefix = prefix.clone();
         if let Some(title) = crate::chat_style::title_prefix(title, graphics) {

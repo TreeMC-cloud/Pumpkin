@@ -32,6 +32,18 @@ pub(crate) fn post(items: &mut Vec<String>, text: &str) -> Result<(), String> {
 }
 // Persisted role bits must not depend on the order of the menu.
 pub(crate) const REGULAR: &str = "渡口熟客";
+
+pub(crate) fn display_title<'a>(custom: &'a str, worn: Option<&'a str>, visits: u8) -> &'a str {
+    if !custom.is_empty() {
+        custom
+    } else if let Some(title) = worn {
+        title
+    } else if complete(visits) {
+        REGULAR
+    } else {
+        ""
+    }
+}
 const ALL: u8 = 31;
 
 pub(crate) fn visit(mask: u8, role: &str) -> Option<u8> {
@@ -56,7 +68,9 @@ pub(crate) fn progress(mask: u8) -> String {
         .filter_map(|&(role, name, _)| visit(mask, role).map(|_| name))
         .collect::<Vec<_>>();
     if remaining.is_empty() {
-        format!("【街坊初识 5/5】已解锁聊天称号「{REGULAR}」。已有自定义称号时优先显示原称号。")
+        format!(
+            "【街坊初识 5/5】已解锁聊天称号「{REGULAR}」，头顶同步显示。管理员称号和已佩戴的商店称号优先。"
+        )
     } else {
         format!(
             "【街坊初识 {}/5】还未拜访：{}。",
@@ -69,6 +83,15 @@ pub(crate) fn progress(mask: u8) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn title_priority_and_unequip() {
+        assert_eq!(display_title("船长", Some("拾贝人"), 31), "船长");
+        assert_eq!(display_title("", Some("拾贝人"), 31), "拾贝人");
+        assert_eq!(display_title("", None, 31), REGULAR);
+        assert_eq!(display_title("", None, 30), "");
+        assert_eq!(display_title("", Some("听潮客"), 0), "听潮客");
+    }
+
     #[test]
     fn every_order_unlocks_once() {
         fn paths(mask: u8) -> usize {
