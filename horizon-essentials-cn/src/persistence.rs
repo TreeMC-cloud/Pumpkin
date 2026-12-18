@@ -26,6 +26,8 @@ pub(crate) struct SavedState {
     pub(crate) harbor_visits: HashMap<u128, u8>,
     pub(crate) balances: HashMap<u128, i64>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) daily_days: HashMap<u128, i64>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub(crate) bought_titles: HashMap<u128, HashSet<String>>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub(crate) worn_titles: HashMap<u128, String>,

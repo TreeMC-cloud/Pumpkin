@@ -46,6 +46,10 @@ pub(super) fn catalog(host: &dyn ServerHost, player: PlayerRef) -> Page {
         if s.worn_title(id).is_some() {
             buttons.push(button("卸下商店称号".into(), Choice::Reset));
         }
+        buttons.push(command(
+            &format!("每日签到 · +{} 金币", crate::daily::REWARD),
+            "/daily",
+        ));
         page(
             &format!("渡口商店 · 余额 {} 金币", s.balance(id)),
             "聊天称号永久绑定，已购可免费切换。",

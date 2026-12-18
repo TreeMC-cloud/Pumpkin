@@ -14,6 +14,7 @@ mod sidebar_art;
 mod sidebar_profile;
 
 mod city;
+mod daily;
 mod guide_npc;
 mod harbor_bounds;
 mod harbor_guide;
@@ -217,6 +218,7 @@ impl Hooks for Mod {
             mod_api::Command::new("ping"),
             mod_api::Command::new("serverinfo"),
             mod_api::Command::new("help_cn"),
+            mod_api::Command::new("daily"),
             mod_api::Command::new("harborguide"),
             mod_api::Command::new("harborguide first"),
             mod_api::Command::new("harborguide routes"),
@@ -710,6 +712,12 @@ impl Hooks for Mod {
                 }
                 return mod_api::Flow::Cancel;
             }
+            "daily" => {
+                if let Some(player) = sender_player {
+                    claim_daily(host, player);
+                }
+                return mod_api::Flow::Cancel;
+            }
             "harborguide" => {
                 // This book has no world effects or sessions. Never fall back to broadcast.
                 if let Some(player) = sender_player {
@@ -911,6 +919,26 @@ fn show_handbook(
     }
 }
 
+fn claim_daily(host: &dyn mod_api::ServerHost, player: mod_api::PlayerRef) {
+    let id = player.uuid();
+    // Offline last_played is a save timestamp. Only query an online caller.
+    let Some(online) = host.player(id) else {
+        return;
+    };
+    let now = host.player_last_played(id);
+    let message = persistence::change(host, |s| {
+        let (day, coins) = daily::claim(now, s.daily_days.get(&id).copied(), s.balance(id))?;
+        s.daily_days.insert(id, day);
+        s.balances.insert(id, coins);
+        Ok(format!(
+            "签到成功，获得 {} 金币，余额 {coins} 金币。",
+            daily::REWARD
+        ))
+    })
+    .unwrap_or_else(|e| e);
+    let _ = online.tell(host, mod_api::Text::literal(message));
+}
+
 fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerRef, line: &str) {
     let mut parts = line.trim_start_matches('/').splitn(2, ' ');
     let Some(command) = parts.next() else { return };
@@ -927,6 +955,10 @@ fn run_menu_command(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerR
     if let Some((op, world)) = route {
         let reply = runtime_worlds::command(host, Some(player), op, world, None, None);
         reply_to(host, Some(player), &reply);
+        return;
+    }
+    if command == "daily" {
+        claim_daily(host, player);
         return;
     }
     if command == "harborguide" {
