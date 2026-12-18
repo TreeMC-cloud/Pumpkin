@@ -21,6 +21,7 @@ mod harbor_guide;
 mod persistence;
 mod player_areas;
 mod protection;
+mod quest_bar;
 mod return_guard;
 mod runtime_worlds;
 mod title_shop;
@@ -336,9 +337,10 @@ impl Hooks for Mod {
 
     fn player_logged_out(
         &self,
-        _: &mut dyn mod_api::ServerHost,
+        host: &mut dyn mod_api::ServerHost,
         event: &mut mod_api::PlayerLoggedOutEvent<'_>,
     ) {
+        quest_bar::remove(host, event.player);
         protection::forget_player(event.player);
         chat_packets::forget(event.player);
         nameplates::forget_viewer(event.player);
@@ -571,6 +573,7 @@ impl Hooks for Mod {
         let levels = host.levels().list_levels();
         let mut online = Vec::new();
         let mut areas = player_areas::Players::new();
+        let mut visitors = Vec::new();
         let land = host.level(protection::LAND);
         let city = host.level(protection::CITY);
         for lvl in levels {
@@ -578,6 +581,7 @@ impl Hooks for Mod {
                 let zone = if Some(lvl) == land {
                     Some(protection::LAND)
                 } else if Some(lvl) == city {
+                    visitors.extend_from_slice(&players);
                     Some(protection::CITY)
                 } else {
                     None
@@ -591,6 +595,7 @@ impl Hooks for Mod {
             }
         }
         protection::reconcile(areas);
+        quest_bar::refresh(host, &visitors);
         let online_count = online.len();
         let max_players = host.server_max_players().unwrap_or(20);
         nameplates::refresh(host, &online);
@@ -1454,10 +1459,11 @@ fn run_player_command<'a>(
                 }
             }) {
                 Ok(true) => {
+                    quest_bar::remove(host, p.uuid());
                     let _ = p.set_sidebar(host, None);
-                    "§e[记分板] 已隐藏侧边栏。".to_string()
+                    "§e[记分板] 已隐藏侧边栏和主城任务进度条。".to_string()
                 }
-                Ok(false) => "§a[记分板] 已开启侧边栏（支持 PAPI 变量实时刷新）。".to_string(),
+                Ok(false) => "§a[记分板] 已开启侧边栏和主城任务进度条。".to_string(),
                 Err(error) => error,
             }
         }

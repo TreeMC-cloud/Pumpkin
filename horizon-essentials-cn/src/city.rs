@@ -46,6 +46,33 @@ pub(crate) fn display_title<'a>(custom: &'a str, worn: Option<&'a str>, visits: 
 }
 const ALL: u8 = 31;
 
+pub(crate) fn quest_bar(mask: u8) -> (i32, String) {
+    let count = (mask & ALL).count_ones() as i32;
+    let hint = ROLES
+        .iter()
+        .find_map(|&(role, name, _)| visit(mask, role).map(|_| name));
+    let title = match hint {
+        Some(name) => format!("街坊初识 {count}/5  ·  下一站 {name}"),
+        None => format!("街坊初识 5/5  ·  已解锁「{REGULAR}」"),
+    };
+    (count, title)
+}
+
+pub(crate) const BAR_PREFIX: &str = "horizon_essentials_cn:harbor_quest/";
+
+pub(crate) fn quest_bar_id(id: u128) -> String {
+    format!("{BAR_PREFIX}{id:032x}")
+}
+
+pub(crate) fn owns_bar(id: &str) -> bool {
+    id.strip_prefix(BAR_PREFIX).is_some_and(|suffix| {
+        suffix.len() == 32
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
 pub(crate) fn visit(mask: u8, role: &str) -> Option<u8> {
     let bit = match role {
         "guide" => 1,
@@ -83,6 +110,25 @@ pub(crate) fn progress(mask: u8) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn personal_progress_and_id_scope() {
+        for mask in 0..=31u8 {
+            let (count, title) = quest_bar(mask);
+            assert_eq!(count, mask.count_ones() as i32);
+            assert_eq!(quest_bar(mask | 0xe0), (count, title.clone()));
+            if mask == 31 {
+                assert!(title.contains(REGULAR));
+            } else {
+                assert!(title.contains(ROLES[mask.trailing_ones() as usize].1));
+            }
+        }
+        assert!(owns_bar(&quest_bar_id(0)));
+        assert!(owns_bar(&quest_bar_id(u128::MAX)));
+        assert!(!owns_bar(
+            "minecraft:harbor_quest/00000000000000000000000000000000"
+        ));
+        assert!(!owns_bar(&format!("{BAR_PREFIX}admin")));
+    }
     #[test]
     fn title_priority_and_unequip() {
         assert_eq!(display_title("船长", Some("拾贝人"), 31), "船长");
