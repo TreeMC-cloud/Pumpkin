@@ -6,7 +6,7 @@ use std::sync::{
 
 pub(crate) const CITY: &str = "horizon_essentials_cn:harbor";
 pub(crate) const LAND: &str = "minecraft:overworld";
-pub(crate) const GATE: [f64; 3] = [0.5, -59., 0.5];
+pub(crate) use crate::harbor_bounds::GATE;
 pub(crate) use crate::return_guard::RETURN;
 
 pub(crate) fn deny(blocked: bool) -> Flow {
@@ -35,9 +35,7 @@ pub(crate) fn explosion(id: &str, [x, y, z]: [f64; 3], radius: f32) -> bool {
 }
 
 pub(crate) fn leave_bounds(id: &str, from: [f64; 3], to: [f64; 3]) -> bool {
-    // Keep visitors in the four resident chunks. Allow someone already outside to walk back.
-    let inside = |p: [f64; 3]| p[0].abs() <= 15.5 && p[2].abs() <= 15.5 && p[1] >= -59.;
-    id == CITY && inside(from) && !inside(to)
+    id == CITY && crate::harbor_bounds::leaving(from, to)
 }
 
 // Commands can run in a different level from their destination. Only inspect blocks and

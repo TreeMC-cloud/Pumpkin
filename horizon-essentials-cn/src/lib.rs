@@ -15,6 +15,7 @@ mod sidebar_profile;
 
 mod city;
 mod guide_npc;
+mod harbor_bounds;
 mod harbor_guide;
 mod persistence;
 mod protection;
