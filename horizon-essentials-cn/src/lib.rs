@@ -18,6 +18,7 @@ mod guide_npc;
 mod harbor_guide;
 mod persistence;
 mod protection;
+mod return_guard;
 mod runtime_worlds;
 
 #[derive(Default)]
@@ -443,6 +444,17 @@ impl Hooks for Mod {
         ))
     }
 
+    fn living_incoming_damage(
+        &self,
+        _: &dyn mod_api::LevelHost,
+        event: &mut mod_api::LivingIncomingDamageEvent<'_>,
+    ) -> mod_api::Flow {
+        protection::deny(
+            return_guard::protects(event.kind, event.source.damage_type, event.victim.position)
+                && protection::in_overworld(event.entity),
+        )
+    }
+
     fn attack_entity(
         &self,
         host: &mut dyn mod_api::ServerHost,
@@ -474,7 +486,7 @@ impl Hooks for Mod {
         host: &mut dyn mod_api::ServerHost,
         _: &mut mod_api::ServerTickEvent<'_>,
     ) {
-        protection::tick();
+        protection::tick(host);
         pack_trace::tick(host);
         guide_npc::tick();
         runtime_worlds::tick(host);

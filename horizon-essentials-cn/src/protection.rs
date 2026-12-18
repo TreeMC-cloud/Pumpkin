@@ -7,7 +7,7 @@ use std::sync::{
 pub(crate) const CITY: &str = "horizon_essentials_cn:harbor";
 pub(crate) const LAND: &str = "minecraft:overworld";
 pub(crate) const GATE: [f64; 3] = [0.5, -59., 0.5];
-pub(crate) const RETURN: [f64; 3] = [12.5, 63., 76.5];
+pub(crate) use crate::return_guard::RETURN;
 
 pub(crate) fn deny(blocked: bool) -> Flow {
     if blocked {
@@ -43,8 +43,26 @@ pub(crate) fn leave_bounds(id: &str, from: [f64; 3], to: [f64; 3]) -> bool {
 // Commands can run in a different level from their destination. Only inspect blocks and
 // entities in that level's own tick. Discard samples on a level change or a stalled tick.
 static CLOCK: AtomicU32 = AtomicU32::new(0);
-pub(crate) fn tick() {
+// The damage hook only has a LevelHost. Refresh network IDs from the overworld
+// each server tick and clear the snapshot if that level is unavailable.
+static LAND_PLAYERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+pub(crate) fn in_overworld(id: i32) -> bool {
+    u32::try_from(id).is_ok_and(|id| {
+        LAND_PLAYERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&id)
+    })
+}
+pub(crate) fn tick(host: &dyn ServerHost) {
     CLOCK.fetch_add(1, Ordering::Relaxed);
+    let players = host
+        .level(LAND)
+        .and_then(|level| level.online_players(host))
+        .unwrap_or_default();
+    let mut ids = LAND_PLAYERS.lock().unwrap_or_else(|e| e.into_inner());
+    ids.clear();
+    ids.extend(players.into_iter().map(|p| p.entity().id()));
 }
 #[derive(Clone)]
 struct Check {
