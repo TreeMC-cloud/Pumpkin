@@ -445,15 +445,33 @@ impl Hooks for Mod {
         ))
     }
 
+    fn mob_spawn_placement_check(
+        &self,
+        _: &dyn mod_api::Host,
+        event: &mut mod_api::MobSpawnPlacementCheckEvent<'_>,
+    ) {
+        if event.dimension == protection::CITY && return_guard::hostile(event.kind) {
+            *event.result = mod_api::SpawnCheck::Fail;
+        }
+    }
+
     fn living_incoming_damage(
         &self,
-        _: &dyn mod_api::LevelHost,
+        _: &mut dyn mod_api::LevelRandomHost,
         event: &mut mod_api::LivingIncomingDamageEvent<'_>,
     ) -> mod_api::Flow {
-        protection::deny(
-            return_guard::protects(event.kind, event.source.damage_type, event.victim.position)
-                && protection::in_overworld(event.entity),
-        )
+        if event.kind != "minecraft:player" {
+            return mod_api::Flow::Continue;
+        }
+        let cause = event.source.damage_type;
+        let blocked = match protection::player_area(event.entity) {
+            Some(protection::CITY) => return_guard::harbor_hit(cause),
+            Some(protection::LAND) => {
+                return_guard::protects(event.kind, cause, event.victim.position)
+            }
+            _ => false,
+        };
+        protection::deny(blocked)
     }
 
     fn attack_entity(

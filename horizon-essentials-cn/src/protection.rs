@@ -41,26 +41,32 @@ pub(crate) fn leave_bounds(id: &str, from: [f64; 3], to: [f64; 3]) -> bool {
 // Commands can run in a different level from their destination. Only inspect blocks and
 // entities in that level's own tick. Discard samples on a level change or a stalled tick.
 static CLOCK: AtomicU32 = AtomicU32::new(0);
-// The damage hook only has a LevelHost. Refresh network IDs from the overworld
-// each server tick and clear the snapshot if that level is unavailable.
-static LAND_PLAYERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-pub(crate) fn in_overworld(id: i32) -> bool {
-    u32::try_from(id).is_ok_and(|id| {
-        LAND_PLAYERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&id)
-    })
+// Damage events carry a network ID but no dimension. Refresh both lists each
+// tick without holding the snapshot lock during host calls.
+static AREAS: Mutex<Vec<(u32, &'static str)>> = Mutex::new(Vec::new());
+pub(crate) fn player_area(id: i32) -> Option<&'static str> {
+    let id = u32::try_from(id).ok()?;
+    AREAS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find_map(|&(key, area)| (key == id).then_some(area))
 }
 pub(crate) fn tick(host: &dyn ServerHost) {
     CLOCK.fetch_add(1, Ordering::Relaxed);
-    let players = host
-        .level(LAND)
-        .and_then(|level| level.online_players(host))
-        .unwrap_or_default();
-    let mut ids = LAND_PLAYERS.lock().unwrap_or_else(|e| e.into_inner());
+    let players = [LAND, CITY].map(|area| {
+        (
+            area,
+            host.level(area)
+                .and_then(|level| level.online_players(host))
+                .unwrap_or_default(),
+        )
+    });
+    let mut ids = AREAS.lock().unwrap_or_else(|e| e.into_inner());
     ids.clear();
-    ids.extend(players.into_iter().map(|p| p.entity().id()));
+    for (area, online) in players {
+        ids.extend(online.into_iter().map(|p| (p.entity().id(), area)));
+    }
 }
 #[derive(Clone)]
 struct Check {
