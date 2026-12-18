@@ -4,9 +4,9 @@ use std::sync::{
     atomic::{AtomicU32, Ordering},
 };
 
-pub(crate) const CITY: &str = "horizon_essentials_cn:harbor";
-pub(crate) const LAND: &str = "minecraft:overworld";
 pub(crate) use crate::harbor_bounds::GATE;
+pub(crate) use crate::player_areas::{CITY, LAND};
+use crate::player_areas::{Players, area};
 pub(crate) use crate::return_guard::RETURN;
 
 pub(crate) fn deny(blocked: bool) -> Flow {
@@ -41,32 +41,40 @@ pub(crate) fn leave_bounds(id: &str, from: [f64; 3], to: [f64; 3]) -> bool {
 // Commands can run in a different level from their destination. Only inspect blocks and
 // entities in that level's own tick. Discard samples on a level change or a stalled tick.
 static CLOCK: AtomicU32 = AtomicU32::new(0);
-// Damage events carry a network ID but no dimension. Refresh both lists each
-// tick without holding the snapshot lock during host calls.
-static AREAS: Mutex<Vec<(u32, &'static str)>> = Mutex::new(Vec::new());
+static AREAS: Mutex<Players> = Mutex::new(Players::new());
 pub(crate) fn player_area(id: i32) -> Option<&'static str> {
-    let id = u32::try_from(id).ok()?;
+    AREAS.lock().unwrap_or_else(|e| e.into_inner()).lookup(id)
+}
+
+pub(crate) fn refresh_player(host: &dyn ServerHost, uuid: u128, destination: Option<&str>) {
+    let player = host.player(uuid);
+    let id = player.map(|p| p.entity().id());
+    let zone = match destination {
+        Some(to) => area(to),
+        None => player
+            .and_then(|p| crate::player_dimension(host, p))
+            .as_deref()
+            .and_then(area),
+    };
     AREAS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find_map(|&(key, area)| (key == id).then_some(area))
+        .change(uuid, id, zone);
 }
-pub(crate) fn tick(host: &dyn ServerHost) {
+
+pub(crate) fn forget_player(uuid: u128) {
+    AREAS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .change(uuid, None, None);
+}
+
+pub(crate) fn reconcile(snapshot: Players) {
+    *AREAS.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
+}
+
+pub(crate) fn tick() {
     CLOCK.fetch_add(1, Ordering::Relaxed);
-    let players = [LAND, CITY].map(|area| {
-        (
-            area,
-            host.level(area)
-                .and_then(|level| level.online_players(host))
-                .unwrap_or_default(),
-        )
-    });
-    let mut ids = AREAS.lock().unwrap_or_else(|e| e.into_inner());
-    ids.clear();
-    for (area, online) in players {
-        ids.extend(online.into_iter().map(|p| (p.entity().id(), area)));
-    }
 }
 #[derive(Clone)]
 struct Check {

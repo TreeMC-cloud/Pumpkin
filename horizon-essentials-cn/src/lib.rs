@@ -18,6 +18,7 @@ mod guide_npc;
 mod harbor_bounds;
 mod harbor_guide;
 mod persistence;
+mod player_areas;
 mod protection;
 mod return_guard;
 mod runtime_worlds;
@@ -305,6 +306,7 @@ impl Hooks for Mod {
         host: &mut dyn mod_api::ServerHost,
         event: &mut mod_api::PlayerLoggedInEvent<'_>,
     ) {
+        protection::refresh_player(host, event.player, None);
         let _ = chat_style::ensure_loaded(host);
         let _ = persistence::read(host, |_| ());
         chat_packets::watch(host);
@@ -313,11 +315,28 @@ impl Hooks for Mod {
         menu::offer_pack(host, event.player);
     }
 
+    fn player_changed_dimension(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::PlayerChangedDimensionEvent<'_>,
+    ) {
+        protection::refresh_player(host, event.player, Some(event.to));
+    }
+
+    fn player_respawned(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::PlayerRespawnedEvent<'_>,
+    ) {
+        protection::refresh_player(host, event.player, None);
+    }
+
     fn player_logged_out(
         &self,
         _: &mut dyn mod_api::ServerHost,
         event: &mut mod_api::PlayerLoggedOutEvent<'_>,
     ) {
+        protection::forget_player(event.player);
         chat_packets::forget(event.player);
         nameplates::forget_viewer(event.player);
         guide_npc::forget(event.player);
@@ -505,7 +524,7 @@ impl Hooks for Mod {
         host: &mut dyn mod_api::ServerHost,
         _: &mut mod_api::ServerTickEvent<'_>,
     ) {
-        protection::tick(host);
+        protection::tick();
         pack_trace::tick(host);
         guide_npc::tick();
         runtime_worlds::tick(host);
@@ -520,11 +539,27 @@ impl Hooks for Mod {
         }
         let levels = host.levels().list_levels();
         let mut online = Vec::new();
+        let mut areas = player_areas::Players::new();
+        let land = host.level(protection::LAND);
+        let city = host.level(protection::CITY);
         for lvl in levels {
             if let Some(players) = lvl.online_players(host) {
+                let zone = if Some(lvl) == land {
+                    Some(protection::LAND)
+                } else if Some(lvl) == city {
+                    Some(protection::CITY)
+                } else {
+                    None
+                };
+                if let Some(zone) = zone {
+                    for p in &players {
+                        areas.record(p.uuid(), p.entity().id(), zone);
+                    }
+                }
                 online.extend(players);
             }
         }
+        protection::reconcile(areas);
         let online_count = online.len();
         let max_players = host.server_max_players().unwrap_or(20);
         nameplates::refresh(host, &online);
